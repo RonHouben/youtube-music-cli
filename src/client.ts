@@ -664,6 +664,137 @@ end tell`;
     };
   }
 
+  // ---- queue -----------------------------------------------------
+
+  /** Navigate to YouTube Music's search page (SPA navigation, playback continues). */
+  async searchPage(query: string, timeoutMs = 20000): Promise<boolean> {
+    return await this.spa(
+      { searchEndpoint: { query } },
+      "document.querySelectorAll('ytmusic-responsive-list-item-renderer,ytmusic-two-row-item-renderer').length>0",
+      timeoutMs,
+    );
+  }
+
+  async queueSize(): Promise<number> {
+    return (
+      (await this.tab.js<number>(
+        "(()=>{try{return document.querySelector('ytmusic-app').queue.getItems().length}catch(e){return -1}})()",
+      )) ?? -1
+    );
+  }
+
+  /**
+   * Adds one row on the current page to the player's own queue, by opening that
+   * row's menu and clicking "Add to queue". Selects by index when given,
+   * otherwise by best title/artist match.
+   */
+  async queueAddRow(
+    rowSelector: string,
+    match: { title?: string; artist?: string } = {},
+  ): Promise<{ added: boolean; row: string | null }> {
+    const before = await this.queueSize();
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      // Dismiss any menu left over from an earlier action, otherwise clicking
+      // the row button toggles a stale popup closed.
+      await this.tab.js(
+        `(()=>{const a=document.querySelector('ytmusic-app');` +
+          `if(a)a.dispatchEvent(new CustomEvent('yt-close-popup-action',{bubbles:true,composed:true}));` +
+          `document.body.click();return true;})()`,
+      );
+      await sleep(200);
+
+      const opened = await this.tab.js<{ ok: boolean; text?: string }>(
+        `(()=>{
+          const norm=(s)=>(s||'').toLowerCase().replace(/\\s+/g,' ').trim();
+          const rows=[...document.querySelectorAll(${JSON.stringify(rowSelector)})];
+          const title=norm(${JSON.stringify(match.title ?? '')});
+          const artist=norm(${JSON.stringify(match.artist ?? '')});
+          const score=(r)=>{
+            const t=norm(r.innerText);
+            let s=0;
+            if(title&&t.includes(title)) s+=2;
+            if(artist&&t.includes(artist)) s+=2;
+            // Official tracks do not carry a view count; fan uploads do.
+            if(!/\\d+[km]? views/.test(t)) s+=1;
+            return s;
+          };
+          let idx=-1, best=-1;
+          rows.forEach((r,i)=>{const s=score(r); if(s>best){best=s;idx=i}});
+          const row=rows[idx];
+          if(!row) return {ok:false};
+          row.scrollIntoView({block:'center'});
+          const btn=row.querySelector('ytmusic-menu-renderer button[aria-label="Action menu"]')||row.querySelector('ytmusic-menu-renderer button');
+          if(!btn) return {ok:false};
+          btn.click();
+          return {ok:true,text:(row.innerText||'').replace(/\\n/g,' | ').slice(0,110)};
+        })()`,
+      );
+      if (!opened?.ok) continue;
+
+      for (let i = 0; i < 20; i++) {
+        await sleep(120);
+        const clicked = await this.tab.js<boolean>(
+          `(()=>{
+            const popups=[...document.querySelectorAll('ytmusic-menu-popup-renderer')];
+            if(!popups.length) return false;
+            // The most recently opened menu is the last one with layout; YouTube
+            // keeps aria-hidden on a wrapper even while the menu is visible.
+            const visible=popups.filter((p)=>p.getBoundingClientRect().width>0);
+            const popup=visible[visible.length-1]||popups[popups.length-1];
+            const items=[...popup.querySelectorAll('tp-yt-paper-item,ytmusic-menu-service-item-renderer,ytmusic-menu-navigation-item-renderer')];
+            const target=items.find((e)=>(e.innerText||'').trim().includes('Add to queue'));
+            if(!target) return false; target.click(); return true;
+          })()`,
+        );
+        if (clicked) break;
+      }
+
+      // The queue grows asynchronously; poll instead of comparing immediately.
+      for (let i = 0; i < 12; i++) {
+        await sleep(200);
+        if ((await this.queueSize()) > before) {
+          return { added: true, row: opened.text ?? null };
+        }
+      }
+    }
+
+    return { added: false, row: null };
+  }
+
+  async queueItems(): Promise<
+    Array<{ index: number; title: string; byline: string; length: string | null; current: boolean }>
+  > {
+    return (
+      (await this.tab.js<
+        Array<{ index: number; title: string; byline: string; length: string | null; current: boolean }>
+      >(
+        `(()=>{
+          const app=document.querySelector('ytmusic-app');
+          let items=[]; try{items=app.queue.getItems()}catch(e){return []}
+          let cur=-1; try{cur=app.queue.getCurrentItemIndex()}catch(e){}
+          const text=(n)=>n?(n.runs?n.runs.map((x)=>x.text).join(''):(n.simpleText||'')):'';
+          const out=[];
+          items.forEach((it,i)=>{
+            // A slot is either a video renderer or a wrapper around a primary
+            // item plus counterparts (alternate versions YouTube groups).
+            const w=it.playlistPanelVideoWrapperRenderer;
+            const entries=w?[w.primaryRenderer,...(w.counterpart||[])]:[it];
+            for(const entry of entries){
+              const r=entry&&entry.playlistPanelVideoRenderer;
+              if(!r) continue;
+              out.push({index:i,title:text(r.title),
+                byline:text(r.longBylineText||r.shortBylineText),
+                length:r.lengthText?r.lengthText.simpleText:null,
+                current:i===cur});
+            }
+          });
+          return out;
+        })()`,
+      )) ?? []
+    );
+  }
+
   async downloadProgress(): Promise<string | null> {
     return await this.tab.js<string | null>(
       "(()=>{const els=Array.from(document.querySelectorAll(" +

@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.5.0 — 2026-12-04
+
+### Added
+
+- `ytm queue list` and `ytm queue add <query>`. Both use YouTube Music's own
+  queue: `add` opens the search page, clicks the row's "Add to queue" action,
+  and confirms the queue grew; `list` reads the player queue (including entries
+  YouTube wraps as primary + counterparts). No parallel queue state.
+- Queue output marks the current slot and shows title, artist/album and length.
+
+### Notes
+
+- Songs only. Queuing a whole album is not supported: the album page's header
+  menu is not reachable in the headless viewport, and iterating the track rows
+  also picks up "related" shelves.
+- There is no play-next or queue-remove: the page's `queue.removeItem` is a
+  no-op from script, and play-next would need the same menu with a different
+  label.
+
 ## 1.4.0 — 2026-12-04
 
 ### Removed

@@ -117,6 +117,9 @@ ytm playlist list
 ytm playlist play "Early Morning"
 ytm playlist tracks "Early Morning"
 
+ytm queue list                 # the player's own queue
+ytm queue add "Pink Moon"      # add a song to the end of it
+
 ytm download missing [--dry-run] [--limit N]
 ytm download status
 

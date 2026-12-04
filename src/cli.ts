@@ -36,7 +36,7 @@ const client = new Client(backendFromArgv());
 program
   .name('ytm')
   .description('Control the signed-in YouTube Music client from the terminal')
-  .version('1.4.0')
+  .version('1.5.0')
   .option('--json', 'machine-readable output')
   .option('--headless', 'drive a private headless Chrome (default)')
   .option('--tab', 'drive the YouTube Music tab in your running Chrome')
@@ -403,6 +403,56 @@ playlist
   });
 
 // ---------------------------------------------------------------- downloads
+const queue = program.command('queue').description('player queue');
+queue
+  .command('list')
+  .description('show the player queue')
+  .action(async () => {
+    try {
+      const items = await client.queueItems();
+      out(
+        items,
+        items.length
+          ? items
+              .map(
+                (i) =>
+                  `${i.current ? '▶' : ' '} ${String(i.index + 1).padStart(2)}. ${i.title} — ${i.byline}${
+                    i.length ? ` (${i.length})` : ''
+                  }`,
+              )
+              .join('\n')
+          : 'queue is empty',
+      );
+    } catch (e) {
+      fail(e);
+    }
+  });
+queue
+  .command('add <query>')
+  .description('add a song to the end of the queue')
+  .action(async (query: string) => {
+    try {
+      const songs = await searchSongs(query, 5);
+      if (!songs.length) throw new Error(`No songs found for "${query}"`);
+      const pick = songs[0];
+      await client.searchPage(`${pick.title} ${pick.artist}`);
+      const res = await client.queueAddRow('ytmusic-responsive-list-item-renderer', {
+        title: pick.title,
+        artist: pick.artist,
+      });
+      if (!res.added) {
+        throw new Error('Could not add that item to the queue (menu item not found)');
+      }
+      const size = await client.queueSize();
+      out(
+        { queued: pick, queue: size },
+        `＋ queued ${pick.title} — ${pick.artist} (queue: ${size})`,
+      );
+    } catch (e) {
+      fail(e);
+    }
+  });
+
 const download = program.command('download').description('download commands');
 download
   .command('missing')

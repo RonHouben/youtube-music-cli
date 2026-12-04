@@ -55,6 +55,7 @@ ytm search "cool jazz" --kind albums --json
 ytm library albums --json
 ytm album tracks|state|download|remove|play "Chet Baker Sings"
 ytm playlist list | play "Jazz" | tracks "Jazz"
+ytm queue list | add "Pink Moon"
 
 ytm download missing --dry-run
 ytm download missing --limit 10
@@ -69,6 +70,9 @@ ytm doctor
 - "play X" → `ytm play "X"`; if the user means an album, add `--album`.
 - "play my <album>" → `ytm album play "<album>"` (library, not catalog).
 - "what's playing?" → `ytm now --json`.
+- "queue X" / "play X next" → `ytm queue add "X"` (appends; there is no
+  play-next command, and albums are not queued as a unit).
+- "what's in the queue?" → `ytm queue list`.
 - "download everything missing" → dry-run first, report the count, then run it
   and report the stats.
 - "is <album> downloaded?" → `ytm album state "<album>"`.

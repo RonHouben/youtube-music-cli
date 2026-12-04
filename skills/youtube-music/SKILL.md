@@ -64,6 +64,12 @@ ytm album play "Chet Baker Sings"
 ytm playlist play "Jazz"
 ```
 
+Queue (YouTube Music's own queue):
+```bash
+ytm queue list
+ytm queue add "Pink Moon"
+```
+
 Downloads (offline library):
 ```bash
 ytm album download "Chet Baker Sings"
@@ -90,6 +96,8 @@ ytm download status
   open the YouTube Music app/PWA.
 - `ytm browser stop` shuts the headless player down; `ytm pause` only stops the
   music. The headless player keeps running between commands on purpose.
+- `queue add` appends a song to the player's queue and `queue list` reads it;
+  there is no album-level queue command and no play-next.
 - `album state` returns `downloaded` / `not_downloaded`; downloads are
   device/profile-specific and do not sync to other devices.
 - Exit code 1 and a line starting with `error:` means the command failed; include
