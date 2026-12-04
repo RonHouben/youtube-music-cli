@@ -3,5 +3,6 @@ menubar/
 docs/
 .github/
 src/
+dist-release/
 *.log
 .DS_Store
