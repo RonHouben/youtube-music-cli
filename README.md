@@ -121,6 +121,9 @@ open ~/Applications/YTMBar.app
 ```
 
 - One Swift file, no dependencies, no Dock icon (`LSUIElement`), ~200 KB.
+- The window is a borderless panel, not `NSPopover`: with an auto-hidden menu
+  bar the status item's window slides off-screen and `NSPopover` re-anchors to
+  the screen origin, which made it jump to the top-left after a transport click.
 - Click the status icon for a popover with album art, track and artist, a
   progress bar with elapsed/total time, Previous / Play-Pause / Next, a Like
   heart, a volume slider with mute, and Quit. The status icon is a note while

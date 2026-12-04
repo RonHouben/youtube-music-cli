@@ -363,61 +363,304 @@ struct PlayerView: View {
 
 // MARK: - app
 
+func iconName(playing: Bool, muted: Bool) -> String {
+    muted ? "speaker.slash" : (playing ? "music.note" : "pause.circle")
+}
+
+/// Draws the symbol into a fixed-size canvas so the status item's width never
+/// changes when playback state (and therefore the symbol) changes. A resizing
+/// status item makes the whole menu bar re-layout, which shows up as the icon
+/// jittering sideways.
+func statusSymbol(named name: String) -> NSImage? {
+    guard let base = NSImage(systemSymbolName: name, accessibilityDescription: "YouTube Music")
+    else { return nil }
+    let canvas = NSSize(width: 20, height: 16)
+    let image = NSImage(size: canvas, flipped: false) { rect in
+        let size = base.size
+        let scale = min(1, min(rect.width / size.width, rect.height / size.height))
+        let drawn = NSSize(width: size.width * scale, height: size.height * scale)
+        base.draw(
+            in: NSRect(
+                x: rect.midX - drawn.width / 2,
+                y: rect.midY - drawn.height / 2,
+                width: drawn.width,
+                height: drawn.height
+            )
+        )
+        return true
+    }
+    image.isTemplate = true
+    return image
+}
+
+// MARK: - window
+
+/// Borderless panel instead of NSPopover. NSPopover re-anchors itself to the
+/// status item's window, and with "Automatically hide and show the menu bar"
+/// enabled that window slides off-screen while the popover is open — which is
+/// why the popover jumped to the screen origin after a transport click. This
+/// panel is positioned once when it is shown and then simply stays put.
+final class PlayerPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+func playerRoot(model: PlayerModel) -> some View {
+    PlayerView(model: model)
+        .background(
+            .regularMaterial,
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.12))
+        )
+}
+
+final class PlayerWindow {
+    let model: PlayerModel
+    private let panel: PlayerPanel
+    private var monitors: [Any?] = []
+    private weak var anchorButton: NSStatusBarButton?
+
+    var window: NSWindow { panel }
+    var isVisible: Bool { panel.isVisible }
+
+    init(model: PlayerModel) {
+        self.model = model
+        let host = NSHostingView(rootView: playerRoot(model: model))
+        host.setFrameSize(host.fittingSize)
+        panel = PlayerPanel(
+            contentRect: NSRect(origin: .zero, size: host.fittingSize),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.contentView = host
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .statusBar
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
+        panel.hidesOnDeactivate = false
+        panel.isMovable = false
+        panel.isReleasedWhenClosed = false
+    }
+
+    func toggle(relativeTo button: NSStatusBarButton?) {
+        if panel.isVisible { hide() } else { show(relativeTo: button) }
+    }
+
+    func show(relativeTo button: NSStatusBarButton?) {
+        model.refresh()
+        anchorButton = button
+        let size = panel.frame.size
+        let screen = button?.window?.screen ?? NSScreen.main ?? NSScreen.screens[0]
+        let anchor = Self.anchor(button: button, screen: screen)
+        let bounds = screen.frame
+
+        var x = anchor.midX - size.width / 2
+        var y = anchor.minY - size.height - 6
+        x = min(max(x, bounds.minX + 8), bounds.maxX - size.width - 8)
+        if y + size.height > bounds.maxY { y = bounds.maxY - size.height - 8 }
+        if y < bounds.minY + 8 { y = bounds.minY + 8 }
+
+        panel.setFrameOrigin(NSPoint(x: x, y: y))
+        panel.orderFrontRegardless()
+        panel.makeKey()
+        installMonitors()
+    }
+
+    func hide() {
+        panel.orderOut(nil)
+        removeMonitors()
+    }
+
+    /// The status item lives in a system window hugging the top of the screen.
+    /// When the menu bar is auto-hidden that window can sit just above the
+    /// visible area, so clamp to the top edge rather than trusting its origin.
+    private static func anchor(button: NSStatusBarButton?, screen: NSScreen) -> NSRect {
+        if let button, let window = button.window {
+            let rect = window.convertToScreen(button.convert(button.bounds, to: nil))
+            if abs(rect.minY - screen.frame.maxY) < 80 {
+                return NSRect(
+                    x: rect.midX,
+                    y: min(rect.minY, screen.frame.maxY),
+                    width: rect.width,
+                    height: 0
+                )
+            }
+        }
+        return NSRect(x: screen.frame.maxX - 40, y: screen.frame.maxY, width: 30, height: 0)
+    }
+
+    private func installMonitors() {
+        removeMonitors()
+        monitors.append(
+            NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) {
+                [weak self] event in
+                guard let self else { return event }
+                if event.window === self.panel { return event }
+                // Let the status item's own click through: its action toggles
+                // the panel, so dismissing here would close-then-reopen it.
+                if let anchor = self.anchorButton, event.window === anchor.window {
+                    return event
+                }
+                self.hide()
+                return event
+            }
+        )
+        monitors.append(
+            NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) {
+                [weak self] _ in self?.hide()
+            }
+        )
+        monitors.append(
+            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                if event.keyCode == 53 {  // escape
+                    self?.hide()
+                    return nil
+                }
+                return event
+            }
+        )
+    }
+
+    private func removeMonitors() {
+        for monitor in monitors {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
+        monitors.removeAll()
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let model = PlayerModel()
-    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    private let popover = NSPopover()
+    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private var playerWindow: PlayerWindow!
     private var cancellables = Set<AnyCancellable>()
+    private var lastIcon = ""
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
-
-        popover.behavior = .transient
-        popover.animates = false
-        let host = NSHostingController(rootView: PlayerView(model: model))
-        host.view.layoutSubtreeIfNeeded()
-        popover.contentViewController = host
-        popover.contentSize = host.view.fittingSize
+        playerWindow = PlayerWindow(model: model)
 
         guard let button = statusItem.button else { return }
-        button.image = symbol(playing: false, muted: false)
+        lastIcon = iconName(playing: false, muted: false)
+        button.image = statusSymbol(named: lastIcon)
         button.imagePosition = .imageOnly
         button.target = self
-        button.action = #selector(togglePopover)
+        button.action = #selector(toggleWindow)
         button.sendAction(on: [.leftMouseUp])
 
         model.$state
             .receive(on: RunLoop.main)
             .sink { [weak self] state in
-                self?.statusItem.button?.image = self?.symbol(
+                guard let self else { return }
+                let name = iconName(
                     playing: state?.playing ?? false,
                     muted: (state?.muted ?? false) || (state?.volume ?? 1) == 0
                 )
+                // Only touch the image when the symbol changes: reassigning it
+                // makes the status item re-layout for no reason.
+                guard name != self.lastIcon else { return }
+                self.lastIcon = name
+                self.statusItem.button?.image = statusSymbol(named: name)
             }
             .store(in: &cancellables)
     }
 
-    private func symbol(playing: Bool, muted: Bool) -> NSImage? {
-        let name = muted ? "speaker.slash" : (playing ? "music.note" : "pause.circle")
-        let image = NSImage(systemSymbolName: name, accessibilityDescription: "YouTube Music")
-        image?.isTemplate = true
-        return image
-    }
-
-    @objc private func togglePopover() {
-        if popover.isShown {
-            popover.performClose(nil)
-            return
-        }
-        guard let button = statusItem.button else { return }
-        model.refresh()
-        NSApp.activate(ignoringOtherApps: true)
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        popover.contentViewController?.view.window?.makeKey()
+    @objc private func toggleWindow() {
+        playerWindow.toggle(relativeTo: statusItem.button)
     }
 }
 
 // MARK: - entry point
+
+/// Reproduces the anchor bug without UI clicks: show the panel, synthesize
+/// clicks on the transport buttons, and print the window frame after each step.
+func diagnose() {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+
+    let model = PlayerModel(start: false)
+    let player = PlayerWindow(model: model)
+
+    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    guard let button = item.button else { exit(1) }
+    button.image = statusSymbol(named: iconName(playing: false, muted: false))
+    button.imagePosition = .imageOnly
+
+    func frame() -> String { NSStringFromRect(player.window.frame) }
+
+    func send(_ type: NSEvent.EventType, at point: NSPoint) {
+        let window = player.window
+        guard
+            let event = NSEvent.mouseEvent(
+                with: type,
+                location: point,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1
+            )
+        else { return }
+        NSApp.sendEvent(event)
+    }
+
+    func press(x: CGFloat, y: CGFloat) {
+        player.window.makeKey()
+        send(.leftMouseDown, at: NSPoint(x: x, y: y))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            send(.leftMouseUp, at: NSPoint(x: x, y: y))
+        }
+    }
+
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+        print("screen:", NSStringFromRect(NSScreen.main?.frame ?? .zero))
+        print(
+            "button window:", NSStringFromRect(button.window?.frame ?? .zero),
+            "anchor:", NSStringFromRect(button.convert(button.bounds, to: nil))
+        )
+        player.show(relativeTo: button)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            print("shown:", frame())
+            // Play/pause sits at the content centre; prev/next are ±67pt away.
+            let steps: [(String, CGFloat, CGFloat)] = [
+                ("play", 160, 98),
+                ("next", 227, 98),
+                ("prev", 93, 98),
+                ("volume", 160, 30),
+            ]
+            var delay = 0.0
+            for step in steps {
+                delay += 0.2
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    print("click \(step.0):", frame())
+                    press(x: step.1, y: step.2)
+                }
+                delay += 2.5
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    model.refresh()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                        print(
+                            "after \(step.0):", frame(),
+                            "playing:", model.state?.playing ?? false,
+                            "title:", model.state?.title ?? "-"
+                        )
+                    }
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay + 2.0) {
+                app.terminate(nil)
+            }
+        }
+    }
+    app.run()
+}
 
 /// Offscreen render used while designing: `YTMBar --preview out.png [--dark]`
 func renderPreview(to path: String, dark: Bool) {
@@ -435,8 +678,7 @@ func renderPreview(to path: String, dark: Bool) {
         muted: false,
         thumbnail: nil
     )
-    let content = PlayerView(model: model)
-        .background(Color(nsColor: .windowBackgroundColor))
+    let content = playerRoot(model: model)
     let host = NSHostingView(rootView: content)
     host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
     host.frame = NSRect(origin: .zero, size: host.fittingSize)
@@ -449,6 +691,10 @@ func renderPreview(to path: String, dark: Bool) {
 }
 
 let arguments = CommandLine.arguments
+if arguments.contains("--diagnose") {
+    diagnose()
+    exit(0)
+}
 if let index = arguments.firstIndex(of: "--preview"), index + 1 < arguments.count {
     renderPreview(to: arguments[index + 1], dark: arguments.contains("--dark"))
     exit(0)
