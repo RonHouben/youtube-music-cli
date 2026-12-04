@@ -43,9 +43,23 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
 
-      - name: Build YTMBar.app (universal) + zip + dmg
-        run: menubar/package.sh "${{ steps.version.outputs.version }}" dist-release
+      - name: Universal Node runtime for the bundle
+        env:
+          NODE_VERSION: 24.17.0
+        run: |
+          for arch in arm64 x64; do
+            curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-darwin-$arch.tar.gz" \
+              -o "$RUNNER_TEMP/node-$arch.tar.gz"
+            tar -xzf "$RUNNER_TEMP/node-$arch.tar.gz" -C "$RUNNER_TEMP"
+          done
+          lipo -create \
+            "$RUNNER_TEMP/node-v$NODE_VERSION-darwin-arm64/bin/node" \
+            "$RUNNER_TEMP/node-v$NODE_VERSION-darwin-x64/bin/node" \
+            -output "$RUNNER_TEMP/node-universal"
+          echo "YTM_NODE_BIN=$RUNNER_TEMP/node-universal" >> "$GITHUB_ENV"
 
+      - name: Build YTMBar.pkg (app + CLI) and .zip
+        run: menubar/package.sh "${{ steps.version.outputs.version }}" dist-release
       - name: Build CLI tarball
         run: npm pack --pack-destination dist-release
 

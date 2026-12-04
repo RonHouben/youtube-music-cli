@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.3.0 — 2026-12-04
+
+### Changed
+
+- **No npm or Node needed to install.** `menubar/package.sh` now embeds a
+  universal Node runtime and a single-file CLI bundle
+  (`Contents/Resources/cli/{node,ytm.cjs,ytm}`) inside `YTMBar.app`, and
+  produces a `.pkg` installer that puts the app in `/Applications` and links
+  `ytm` into `/usr/local/bin`.
+- The app launches the bundled CLI directly instead of going through a shell,
+  and falls back to `ytm` on the PATH for source installs.
+- Release assets are now `YTMBar-<version>.pkg` (recommended),
+  `YTMBar-<version>.zip` (bare app) and `youtube-music-cli-<version>.tgz`
+  (CLI for Node users). The DMG is gone; a disk image cannot install a PATH
+  entry.
+
+### Added
+
+- `esbuild` bundling of `dist/cli.js` into `ytm.cjs` (Node built-ins external),
+  so the embedded CLI has no `node_modules`.
+
 ## 1.2.0 — 2026-12-04
 
 ### Added

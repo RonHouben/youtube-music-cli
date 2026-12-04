@@ -36,7 +36,7 @@ const client = new Client(backendFromArgv());
 program
   .name('ytm')
   .description('Control the signed-in YouTube Music client from the terminal')
-  .version('1.2.0')
+  .version('1.3.0')
   .option('--json', 'machine-readable output')
   .option('--headless', 'drive a private headless Chrome (default)')
   .option('--tab', 'drive the YouTube Music tab in your running Chrome')

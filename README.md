@@ -35,7 +35,8 @@ they never need a browser at all.
 - macOS with Google Chrome installed and signed in to
   <https://music.youtube.com> at least once
 - YouTube Music Premium (for downloads)
-- Node.js 22+ (uses the built-in `WebSocket` and `node:sqlite`)
+- Node.js 22+ only for a source install or the CLI tarball; the packaged app
+  ships its own Node runtime (uses the built-in `WebSocket` and `node:sqlite`)
 - macOS 13+ for the menu bar app's launch-at-login item (`SMAppService`)
 - Only for `--tab`: Chrome setting **View → Developer → Allow JavaScript from
   Apple Events**
@@ -47,25 +48,35 @@ Prebuilt artifacts are attached to every
 
 | Asset | What it is |
 | --- | --- |
-| `YTMBar-<version>.dmg` / `.zip` | The menu bar app, universal (Apple silicon + Intel) |
-| `youtube-music-cli-<version>.tgz` | The `ytm` CLI, ready for `npm install -g` |
-| `SHA256SUMS` | Checksums for the above |
+| `YTMBar-<version>.pkg` | Recommended. Installs the app to `/Applications` **and** puts `ytm` on your PATH. No Node or npm needed. |
+| `YTMBar-<version>.zip` | The app bundle alone, for drag-and-drop or `scp`. |
+| `youtube-music-cli-<version>.tgz` | The CLI for people who already have Node 22+ (`npm install -g`). |
+| `SHA256SUMS` | Checksums for the above. |
 
 ### From a release
 
 ```bash
-# CLI (Node.js 22+)
-npm install -g ./youtube-music-cli-<version>.tgz
-
-# App: open the DMG and drag YTMBar to Applications
+# Installer (app + `ytm` in /usr/local/bin):
+installer -pkg YTMBar-<version>.pkg -target /
+# ...or just double-click the .pkg
 ```
 
-The app is ad-hoc signed, not notarised (that needs a paid Apple Developer
-account), so the first launch may be blocked by Gatekeeper. Either right-click
-YTMBar.app → Open → Open, or:
+The package is self-contained: the app carries its own Node runtime and a
+bundled copy of the CLI, and `/usr/local/bin/ytm` is a symlink into the app
+bundle. Nothing is downloaded at install time and no `npm` is involved.
+
+The build is ad-hoc signed, not notarised (that needs a paid Apple Developer
+account), so Gatekeeper may block the first launch. Either right-click the
+`.pkg` → Open, or right-click YTMBar.app → Open → Open, or:
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/YTMBar.app
+```
+
+Uninstall:
+
+```bash
+sudo rm -rf /Applications/YTMBar.app /usr/local/bin/ytm
 ```
 
 ### From source
@@ -181,8 +192,9 @@ open ~/Applications/YTMBar.app
   which is handy for tweaking the layout without a GUI session.
 - It polls `ytm now --json` every 2s and runs `ytm toggle|prev|next|mute|volume`
   for the controls, so it always reflects whatever the CLI does.
-- `YTM_BIN=/path/to/ytm` overrides which binary it calls; by default it resolves
-  `ytm` through a login shell, so nvm-managed Node works.
+- `YTM_BIN=/path/to/ytm` overrides which binary it calls. By default it uses
+  the CLI bundled in `YTMBar.app/Contents/Resources/cli` (launched directly),
+  falling back to `ytm` on the PATH via a login shell, so nvm installs work.
 - Start at login: System Settings → General → Login Items → add YTMBar.
 
 ## Layout

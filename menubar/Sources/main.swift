@@ -29,14 +29,21 @@ final class PlayerModel: ObservableObject {
     @Published private(set) var lastError: String?
 
     private let ytmPath: String
+    private let useShell: Bool
     private let queue = DispatchQueue(label: "com.ronhouben.ytmbar.cli")
     private var timer: Timer?
     private var polling = false
 
     init(start: Bool = true) {
-        ytmPath = Self.resolveYtm()
+        let resolved = Self.resolveYtm()
+        ytmPath = resolved
+        // The bundled CLI is an executable we can launch directly; a PATH
+        // lookup still needs a login shell so nvm's node is available.
+        useShell = !resolved.hasPrefix(Bundle.main.bundlePath)
         if start { startPolling() }
     }
+
+    var cliPath: String { ytmPath }
 
     private func startPolling() {
         refresh()
@@ -96,15 +103,21 @@ final class PlayerModel: ObservableObject {
         }
     }
 
-    /// Runs `ytm <args>` through a login shell so nvm's node is on PATH.
+    /// Runs `ytm <args>`, preferring the CLI shipped inside the app bundle.
     private func run(_ args: [String], completion: @escaping (Int32, String) -> Void) {
-        let commandLine = ([ytmPath] + args)
+        let (path, shell) = (ytmPath, useShell)
+        let commandLine = ([path] + args)
             .map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
             .joined(separator: " ")
         queue.async {
             let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-            process.arguments = ["-lc", commandLine]
+            if shell {
+                process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+                process.arguments = ["-lc", commandLine]
+            } else {
+                process.executableURL = URL(fileURLWithPath: path)
+                process.arguments = args
+            }
             let pipe = Pipe()
             process.standardOutput = pipe
             process.standardError = pipe
@@ -128,6 +141,14 @@ final class PlayerModel: ObservableObject {
     }
 
     private static func resolveYtm() -> String {
+        // Shipped inside YTMBar.app by menubar/package.sh: no Node/npm needed.
+        if let bundled = Bundle.main.url(
+            forResource: "ytm",
+            withExtension: nil,
+            subdirectory: "cli"
+        ) {
+            return bundled.path
+        }
         if let override = ProcessInfo.processInfo.environment["YTM_BIN"], !override.isEmpty {
             return override
         }
@@ -799,6 +820,7 @@ func diagnose() {
 
     let model = PlayerModel(start: false)
     let player = PlayerWindow(model: model)
+    print("cli:", model.cliPath)
 
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     guard let button = item.button else { exit(1) }
