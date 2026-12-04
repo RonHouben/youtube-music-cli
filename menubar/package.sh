@@ -1,9 +1,8 @@
 #!/bin/bash
-# Packages release artifacts:
+# Packages the release artifact:
 #   YTMBar-<version>.pkg  app + CLI, installs to /Applications and puts `ytm` on
 #                         the PATH. Self-contained: the app carries its own Node
 #                         runtime and a bundled CLI, so users need no npm/Node.
-#   YTMBar-<version>.zip  the app bundle alone (drag to Applications).
 #
 # Usage: menubar/package.sh [version] [output directory]
 #   YTM_NODE_BIN=/path/to/node  node binary to embed (default: node on PATH;
@@ -60,10 +59,6 @@ chmod +x "$cli/ytm"
 codesign --force --sign - "$cli/node" >/dev/null 2>&1 || true
 codesign --force --sign - "$app" >/dev/null 2>&1 || true
 
-# --- zip: the bare app -------------------------------------------------------
-rm -f "$out/YTMBar-$version.zip"
-ditto -c -k --sequesterRsrc --keepParent "$app" "$out/YTMBar-$version.zip"
-
 # --- pkg: app + `ytm` on PATH ------------------------------------------------
 payload="$work/payload"
 mkdir -p "$payload/Applications"
@@ -90,4 +85,4 @@ pkgbuild \
   "$out/YTMBar-$version.pkg" >/dev/null
 
 echo "packaged:"
-ls -lh "$out/YTMBar-$version.pkg" "$out/YTMBar-$version.zip" | awk '{print "  " $9 " (" $5 ")"}'
+ls -lh "$out/YTMBar-$version.pkg" | awk '{print "  " $9 " (" $5 ")"}'

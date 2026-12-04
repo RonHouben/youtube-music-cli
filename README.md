@@ -48,21 +48,20 @@ Prebuilt artifacts are attached to every
 
 | Asset | What it is |
 | --- | --- |
-| `YTMBar-<version>.pkg` | Recommended. Installs the app to `/Applications` **and** puts `ytm` on your PATH. No Node or npm needed. |
-| `YTMBar-<version>.zip` | The app bundle alone, for drag-and-drop or `scp`. |
-| `youtube-music-cli-<version>.tgz` | The CLI for people who already have Node 22+ (`npm install -g`). |
-| `SHA256SUMS` | Checksums for the above. |
+| `YTMBar-<version>.pkg` | The installer. App in `/Applications` plus `ytm` on your PATH, with its own Node runtime and bundled CLI — no npm, no Node needed. |
+
+GitHub still adds its generated "Source code" archives to every release; those
+are not installable.
 
 ### From a release
 
 ```bash
-# Installer (app + `ytm` in /usr/local/bin):
-installer -pkg YTMBar-<version>.pkg -target /
 # ...or just double-click the .pkg
+sudo installer -pkg YTMBar-<version>.pkg -target /
 ```
 
-The package is self-contained: the app carries its own Node runtime and a
-bundled copy of the CLI, and `/usr/local/bin/ytm` is a symlink into the app
+The package is self-contained: the app carries its own universal Node runtime
+and a bundled copy of the CLI, and `/usr/local/bin/ytm` is a symlink into the app
 bundle. Nothing is downloaded at install time and no `npm` is involved.
 
 The build is ad-hoc signed, not notarised (that needs a paid Apple Developer

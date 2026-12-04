@@ -11,10 +11,9 @@
   `ytm` into `/usr/local/bin`.
 - The app launches the bundled CLI directly instead of going through a shell,
   and falls back to `ytm` on the PATH for source installs.
-- Release assets are now `YTMBar-<version>.pkg` (recommended),
-  `YTMBar-<version>.zip` (bare app) and `youtube-music-cli-<version>.tgz`
-  (CLI for Node users). The DMG is gone; a disk image cannot install a PATH
-  entry.
+- Release assets are just `YTMBar-<version>.pkg`. The DMG, bare-app zip and CLI
+  tarball are gone: a disk image cannot install a PATH entry, and the pkg makes
+  the separate CLI package redundant.
 
 ### Added
 
