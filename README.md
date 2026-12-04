@@ -65,12 +65,17 @@ and a bundled copy of the CLI, and `/usr/local/bin/ytm` is a symlink into the ap
 bundle. Nothing is downloaded at install time and no `npm` is involved.
 
 The build is ad-hoc signed, not notarised (that needs a paid Apple Developer
-account), so Gatekeeper may block the first launch. Either right-click the
-`.pkg` → Open, or right-click YTMBar.app → Open → Open, or:
+account). macOS therefore refuses a freshly downloaded installer with "Apple
+could not verify …", and recent versions no longer offer an Open button for
+`.pkg` files. Clear the quarantine flag, then open it:
 
 ```bash
-xattr -dr com.apple.quarantine /Applications/YTMBar.app
+xattr -d com.apple.quarantine YTMBar-<version>.pkg
+open YTMBar-<version>.pkg        # or: sudo installer -pkg YTMBar-<version>.pkg -target /
 ```
+
+Files installed by the package carry no quarantine flag, so the app itself
+launches normally afterwards.
 
 Uninstall:
 
