@@ -65,14 +65,27 @@ mkdir -p "$payload/Applications"
 cp -R "$app" "$payload/Applications/"
 
 mkdir -p "$work/scripts"
-cat > "$work/scripts/postinstall" <<'SH'
+cat > "$work/scripts/postinstall" <<'POSTINSTALL'
 #!/bin/sh
-# Put the bundled CLI on the PATH; it execs the Node runtime inside the app.
+# Put the bundled CLI on the PATH. Use a wrapper, not a symlink: macOS can
+# relocate the app bundle to ~/Applications when another copy with the same
+# bundle identifier already exists, so the install path is not knowable here.
 set -e
 mkdir -p /usr/local/bin
-ln -sf "/Applications/YTMBar.app/Contents/Resources/cli/ytm" /usr/local/bin/ytm
+rm -f /usr/local/bin/ytm
+cat > /usr/local/bin/ytm <<'WRAPPER'
+#!/bin/sh
+for app in "/Applications/YTMBar.app" "${HOME:-/tmp}/Applications/YTMBar.app"; do
+  if [ -x "$app/Contents/Resources/cli/ytm" ]; then
+    exec "$app/Contents/Resources/cli/ytm" "$@"
+  fi
+done
+echo "ytm: YTMBar.app not found; reinstall the YTMBar package" >&2
+exit 1
+WRAPPER
+chmod 755 /usr/local/bin/ytm
 exit 0
-SH
+POSTINSTALL
 chmod +x "$work/scripts/postinstall"
 
 rm -f "$out/YTMBar-$version.pkg"

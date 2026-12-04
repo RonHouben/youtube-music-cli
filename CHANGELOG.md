@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.1 — 2026-12-04
+
+### Fixed
+
+- The installed `ytm` command is a wrapper that looks for `YTMBar.app` in both
+  `/Applications` and `~/Applications`, instead of a symlink to a hardcoded
+  `/Applications` path. macOS relocates a package's app bundle into
+  `~/Applications` when an older copy with the same bundle identifier exists,
+  which left the symlink dangling and `ytm` unusable.
+- The installer now replaces a stale `/usr/local/bin/ytm` rather than leaving a
+  broken link behind.
+
 ## 1.3.0 — 2026-12-04
 
 ### Changed

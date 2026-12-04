@@ -77,6 +77,11 @@ open YTMBar-<version>.pkg        # or: sudo installer -pkg YTMBar-<version>.pkg 
 Files installed by the package carry no quarantine flag, so the app itself
 launches normally afterwards.
 
+If an older `YTMBar.app` with the same bundle identifier already exists (for
+example a source build in `~/Applications`), macOS relocates the package's app
+into that copy instead of `/Applications`. Remove the old copy first if you
+want it in `/Applications`; `ytm` works with either location.
+
 Uninstall:
 
 ```bash
