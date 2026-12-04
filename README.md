@@ -4,16 +4,40 @@ A TypeScript CLI to control the YouTube Music client that is signed in to your
 Chrome profile: play, pause, library, playlists, search, and the offline
 downloads library.
 
-No extension, no MCP server, no screenshots. The CLI talks to the YouTube Music
-web client through Chrome's AppleScript JavaScript bridge and to the library API
-through `youtubei.js`.
+No extension, no MCP server, no screenshots. The CLI drives the real YouTube
+Music web client and uses the library API through `youtubei.js`.
+
+## How it works
+
+`ytm` ships two interchangeable player backends:
+
+| Backend | Flag | What it drives |
+| --- | --- | --- |
+| `headless` (default) | `--headless` | A private, windowless Chrome started by `ytm` |
+| `tab` | `--tab` | The YouTube Music tab in the Chrome you already have open |
+
+Both drive the same web player, so playback, library and download behaviour are
+identical. Choose once with `YTM_BACKEND=headless|tab`, or per command with the
+flag above.
+
+The headless backend is the default because it needs no open tab and no visible
+window. It keeps its own persistent profile at
+`~/Library/Application Support/ytm/headless`, so you stay signed in, and on first
+use it imports your YouTube cookies from Chrome (decrypted with the Keychain
+"Chrome Safe Storage" item). It runs as a separate Chrome process: no Dock icon
+and nothing in `/Applications`.
+
+Search and library reads go through the YouTube API using those same cookies, so
+they never need a browser at all.
 
 ## Requirements
 
-- macOS with Google Chrome signed in to <https://music.youtube.com>
+- macOS with Google Chrome installed and signed in to
+  <https://music.youtube.com> at least once
 - YouTube Music Premium (for downloads)
-- Node.js 20+
-- Chrome setting **View → Developer → Allow JavaScript from Apple Events**
+- Node.js 22+ (uses the built-in `WebSocket` and `node:sqlite`)
+- Only for `--tab`: Chrome setting **View → Developer → Allow JavaScript from
+  Apple Events**
 
 ## Install
 
@@ -52,6 +76,8 @@ ytm playlist tracks "Early Morning"
 
 ytm download missing [--dry-run] [--limit N]
 ytm download status
+
+ytm browser start | stop | status   # headless player lifecycle
 ytm doctor
 ```
 
@@ -64,29 +90,40 @@ ytm library albums --json
 
 ## Notes
 
-- The YouTube Music tab must stay open in Chrome. If it is closed, open
-  <https://music.youtube.com> once.
+- With the default headless backend there is nothing to open. `ytm browser start`
+  warms the player up in the background; `ytm browser stop` quits it. The player
+  keeps running between commands, so music continues after the CLI exits.
+- `ytm browser status` reports the port (9333), profile, page and sign-in state.
+  `YTM_HEADLESS_PORT` and `YTM_HEADLESS_PROFILE` override the port and profile.
+- In `--tab` mode the YouTube Music tab must stay open in Chrome, and download
+  commands bring it to the front because album action menus only render in a
+  visible tab. The headless backend has no such constraint.
 - Playback is driven through the player bar buttons. The current player does not
   expose a media element, so `seek` and absolute volume are not available.
-- Download commands bring the YouTube Music tab to the front, because the album
-  action menus only render in a visible tab. `download missing` holds focus while
-  it runs.
 - Session cookies are read from the Chrome profile (`YTM_CHROME_PROFILE` to
-  override), decrypted with the Keychain "Chrome Safe Storage" item.
+  override). Sign in to <https://music.youtube.com> in Chrome once if the
+  headless player reports it is not signed in.
 - Downloads remain device/profile-specific; they do not sync to other devices.
+- Headless playback is the same ad-supported player, so a free account still
+  hears ads.
 
 ## Layout
 
 ```
 src/
   chrome-cookies.ts  Chrome cookie decryption (Keychain + AES)
-  bridge.ts          AppleScript → execute javascript
+  cdp.ts             headless backend: Chrome lifecycle + DevTools protocol
+  bridge.ts          tab backend: AppleScript → execute javascript
   api.ts             youtubei.js / ytmusic-api wrappers
-  client.ts          playback + download actions
+  client.ts          playback + download actions (async, backend-agnostic)
   cli.ts             commander entrypoint
 skills/youtube-music/SKILL.md   portable agent skill
 AGENTS.md                      cross-agent entry point
 ```
+
+Nothing outside Node and the Chrome you already have is required: the DevTools
+client is hand-rolled on the built-in `WebSocket`, with no Puppeteer/Playwright
+dependency.
 
 ## AI skill (portable)
 

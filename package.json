@@ -1,7 +1,7 @@
 {
   "name": "youtube-music-cli",
-  "version": "1.0.0",
-  "description": "",
+  "version": "1.1.0",
+  "description": "Control the YouTube Music client signed in to Chrome from the terminal: playback, library, playlists, search and offline downloads",
   "main": "index.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
@@ -9,7 +9,16 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/cli.js"
   },
-  "keywords": [],
+  "keywords": [
+    "youtube-music",
+    "cli",
+    "music",
+    "headless",
+    "chrome-devtools-protocol"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
   "type": "module",
   "bin": {
     "ytm": "dist/cli.js"

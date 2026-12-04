@@ -10,6 +10,12 @@ const DEFAULT_PROFILE = join(
   'Library/Application Support/Google/Chrome/Default',
 );
 
+const SAME_SITE: Record<number, 'None' | 'Lax' | 'Strict'> = {
+  0: 'None',
+  1: 'Lax',
+  2: 'Strict',
+};
+
 function safeStoragePassword(): string {
   return execFileSync('security', [
     'find-generic-password',
@@ -50,6 +56,12 @@ export interface ChromeCookie {
   name: string;
   value: string;
   domain: string;
+  path?: string;
+  secure?: boolean;
+  httpOnly?: boolean;
+  /** Expiry in Unix seconds; undefined means a session cookie. */
+  expires?: number;
+  sameSite?: 'None' | 'Lax' | 'Strict';
 }
 
 export function readChromeCookies(hostLike = '%youtube.com'): ChromeCookie[] {
@@ -67,18 +79,35 @@ export function readChromeCookies(hostLike = '%youtube.com'): ChromeCookie[] {
     const db = new DatabaseSync(join(tmp, 'Cookies'));
     const rows = db
       .prepare(
-        'SELECT host_key, name, encrypted_value FROM cookies WHERE host_key LIKE ?',
+        'SELECT host_key, name, path, is_secure, is_httponly, samesite, ' +
+          'CAST(expires_utc / 1000000 - 11644473600 AS INTEGER) AS expires_s, ' +
+          'encrypted_value FROM cookies WHERE host_key LIKE ?',
       )
       .all(hostLike) as Array<{
       host_key: string;
       name: string;
+      path: string;
+      is_secure: number;
+      is_httponly: number;
+      samesite: number;
+      expires_s: number;
       encrypted_value: Uint8Array;
     }>;
     const key = cookieKey();
     const out: ChromeCookie[] = [];
     for (const row of rows) {
       const value = decryptValue(Buffer.from(row.encrypted_value), key);
-      if (value) out.push({ name: row.name, value, domain: row.host_key });
+      if (!value) continue;
+      out.push({
+        name: row.name,
+        value,
+        domain: row.host_key,
+        path: row.path || '/',
+        secure: Boolean(row.is_secure),
+        httpOnly: Boolean(row.is_httponly),
+        expires: row.expires_s > 0 ? row.expires_s : undefined,
+        sameSite: SAME_SITE[row.samesite],
+      });
     }
     db.close();
     return out;

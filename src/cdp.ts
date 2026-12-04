@@ -1,0 +1,446 @@
+import { spawn } from 'node:child_process';
+import { mkdirSync, openSync, closeSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { JSError, type TabBackend } from './bridge.js';
+import { readChromeCookies } from './chrome-cookies.js';
+
+const CHROME =
+  process.env.YTM_CHROME ??
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+
+export const HEADLESS_PORT = Number(process.env.YTM_HEADLESS_PORT ?? 9333);
+export const HEADLESS_PROFILE =
+  process.env.YTM_HEADLESS_PROFILE ??
+  join(homedir(), 'Library/Application Support/ytm/headless');
+
+const BASE = `http://127.0.0.1:${HEADLESS_PORT}`;
+const MUSIC_URL = 'https://music.youtube.com/';
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function getJson(path: string, timeoutMs = 1500): Promise<any | null> {
+  try {
+    const res = await fetch(`${BASE}${path}`, {
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+interface Pending {
+  ok: (value: any) => void;
+  bad: (err: Error) => void;
+  timer: NodeJS.Timeout;
+}
+
+/** Minimal Chrome DevTools Protocol client over the built-in WebSocket. */
+export class Cdp {
+  private ws!: WebSocket;
+  private nextId = 0;
+  private pending = new Map<number, Pending>();
+
+  private constructor() {}
+
+  static async connect(wsUrl: string): Promise<Cdp> {
+    const cdp = new Cdp();
+    cdp.ws = new WebSocket(wsUrl);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('CDP connect timeout')), 5000);
+      cdp.ws.onopen = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      cdp.ws.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error('CDP connection failed'));
+      };
+    });
+    cdp.ws.onmessage = (event) => {
+      let msg: any;
+      try {
+        msg = JSON.parse(String(event.data));
+      } catch {
+        return;
+      }
+      if (typeof msg.id !== 'number') return;
+      const pending = cdp.pending.get(msg.id);
+      if (!pending) return;
+      cdp.pending.delete(msg.id);
+      clearTimeout(pending.timer);
+      if (msg.error) pending.bad(new Error(msg.error.message ?? 'CDP error'));
+      else pending.ok(msg.result);
+    };
+    cdp.ws.onclose = () => {
+      for (const p of cdp.pending.values()) {
+        clearTimeout(p.timer);
+        p.bad(new Error('CDP connection closed'));
+      }
+      cdp.pending.clear();
+    };
+    return cdp;
+  }
+
+  send(method: string, params: Record<string, unknown> = {}, timeoutMs = 20000): Promise<any> {
+    const id = ++this.nextId;
+    return new Promise((ok, bad) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        bad(new Error(`CDP ${method} timed out`));
+      }, timeoutMs);
+      this.pending.set(id, { ok, bad, timer });
+      try {
+        this.ws.send(JSON.stringify({ id, method, params }));
+      } catch (e) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        bad(e instanceof Error ? e : new Error(String(e)));
+      }
+    });
+  }
+
+  /** Evaluate an expression in the page and return its value. */
+  async evaluate<T = unknown>(expression: string): Promise<T> {
+    const result = await this.send('Runtime.evaluate', {
+      expression:
+        `(function(){ try { return (${expression}); } ` +
+        `catch(e) { return {__error: String(e && e.stack || e)}; } })()`,
+      returnByValue: true,
+      awaitPromise: true,
+      userGesture: true,
+    });
+    if (result.exceptionDetails) {
+      throw new JSError(result.exceptionDetails.text ?? 'evaluation failed');
+    }
+    const value = result.result?.value;
+    if (value && typeof value === 'object' && '__error' in value) {
+      throw new JSError(String((value as Record<string, unknown>).__error));
+    }
+    return value as T;
+  }
+
+  close() {
+    try {
+      this.ws.close();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+async function browserVersion(): Promise<any | null> {
+  return getJson('/json/version');
+}
+
+async function launchBrowser(): Promise<string> {
+  const info = await browserVersion();
+  if (info) return info.Browser ?? 'Chrome';
+
+  mkdirSync(HEADLESS_PROFILE, { recursive: true });
+  const logPath = join(HEADLESS_PROFILE, 'chrome.log');
+  const log = openSync(logPath, 'a');
+  const child = spawn(
+    CHROME,
+    [
+      '--headless=new',
+      `--remote-debugging-port=${HEADLESS_PORT}`,
+      `--user-data-dir=${HEADLESS_PROFILE}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--no-service-autorun',
+      '--autoplay-policy=no-user-gesture-required',
+      '--disable-blink-features=AutomationControlled',
+      '--disable-background-timer-throttling',
+      '--disable-backgrounding-occluded-windows',
+      '--disable-renderer-backgrounding',
+      '--disable-features=CalculateNativeWinOcclusion',
+      '--lang=en-US',
+      '--window-size=1280,900',
+    ],
+    { detached: true, stdio: ['ignore', 'ignore', log] },
+  );
+  child.unref();
+  closeSync(log);
+
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline) {
+    await sleep(150);
+    const up = await browserVersion();
+    if (up) return up.Browser ?? 'Chrome';
+    if (child.exitCode != null) {
+      throw new Error(
+        `Headless Chrome exited with code ${child.exitCode}. See ${logPath} ` +
+          `(is ${CHROME} a valid Chrome install?)`,
+      );
+    }
+  }
+  throw new Error(`Headless Chrome did not expose port ${HEADLESS_PORT} in time`);
+}
+
+async function pickTarget(): Promise<{ id: string; ws: string; url: string }> {
+  const list: any[] = (await getJson('/json/list')) ?? [];
+  const existing = list.find(
+    (t) => t.type === 'page' && String(t.url).includes('music.youtube.com'),
+  );
+  if (existing) {
+    return {
+      id: existing.id,
+      ws: existing.webSocketDebuggerUrl,
+      url: existing.url,
+    };
+  }
+  const created = await fetch(`${BASE}/json/new?${encodeURIComponent('about:blank')}`, {
+    method: 'PUT',
+  }).then((r) => (r.ok ? r.json() : null));
+  if (!created?.webSocketDebuggerUrl) {
+    throw new Error('Could not open a page in headless Chrome');
+  }
+  return { id: created.id, ws: created.webSocketDebuggerUrl, url: created.url ?? '' };
+}
+
+function buildUserAgent(browser: string) {
+  const version = (browser.split('/')[1] ?? '0').trim();
+  const major = version.split('.')[0] || '0';
+  const platform =
+    process.platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10_15_7' : 'X11; Linux x86_64';
+  const platformName = process.platform === 'darwin' ? 'macOS' : 'Linux';
+  return {
+    userAgent:
+      `Mozilla/5.0 (${platform}) AppleWebKit/537.36 (KHTML, like Gecko) ` +
+      `Chrome/${version} Safari/537.36`,
+    acceptLanguage: 'en-US,en;q=0.9',
+    platform: process.platform === 'darwin' ? 'MacIntel' : 'Linux x86_64',
+    userAgentMetadata: {
+      brands: [
+        { brand: 'Chromium', version: major },
+        { brand: 'Google Chrome', version: major },
+        { brand: 'Not?A_Brand', version: '24' },
+      ],
+      fullVersion: version,
+      platform: platformName,
+      platformVersion: '15.0.0',
+      architecture: process.arch === 'arm64' ? 'arm' : 'x86',
+      model: '',
+      mobile: false,
+    },
+  };
+}
+
+async function waitFor(cdp: Cdp, js: string, timeoutMs = 30000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      if (await cdp.evaluate<boolean>(js)) return true;
+    } catch {
+      /* context may be mid-navigation */
+    }
+    await sleep(300);
+  }
+  return false;
+}
+
+async function injectCookies(cdp: Cdp): Promise<number> {
+  const cookies = readChromeCookies();
+  if (!cookies.length) {
+    throw new Error(
+      'No YouTube cookies found in Chrome. Sign in to https://music.youtube.com in Chrome once.',
+    );
+  }
+  const payload = cookies.map((c) => ({
+    name: c.name,
+    value: c.value,
+    domain: c.domain,
+    path: c.path ?? '/',
+    secure: c.secure ?? true,
+    httpOnly: c.httpOnly ?? true,
+    ...(c.expires ? { expires: c.expires } : {}),
+    ...(c.sameSite ? { sameSite: c.sameSite } : {}),
+  }));
+  await cdp.send('Network.setCookies', { cookies: payload });
+  return payload.length;
+}
+
+/** Connect to (or launch) the headless player and make sure it is signed in. */
+export async function connectPlayer(): Promise<Cdp> {
+  const browser = await launchBrowser();
+  const target = await pickTarget();
+  const cdp = await Cdp.connect(target.ws);
+
+  await cdp.send('Page.enable');
+  await cdp.send('Network.enable');
+  await cdp
+    .send('Network.setUserAgentOverride', buildUserAgent(browser))
+    .catch(() => undefined);
+  await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined);
+
+  const signedIn = async () =>
+    Boolean(
+      await cdp
+        .evaluate("Boolean(window.ytcfg&&ytcfg.get&&ytcfg.get('LOGGED_IN'))")
+        .catch(() => false),
+    );
+
+  const href =
+    (await cdp.evaluate<string>('location.href').catch(() => '')) || '';
+  const fresh = !href.includes('music.youtube.com');
+
+  if (fresh) {
+    // Cookies must be present before the first load: an anonymous first load
+    // shows YouTube's "browser deprecated" gate and never boots the player.
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source:
+        "Object.defineProperty(Navigator.prototype,'webdriver',{get:()=>undefined});",
+    });
+    await injectCookies(cdp);
+    await cdp.send('Page.navigate', { url: MUSIC_URL });
+    await waitFor(cdp, "document.readyState==='complete'");
+  }
+
+  if (!(await signedIn())) {
+    // Reused browser whose session expired: refresh cookies and reload once.
+    await injectCookies(cdp);
+    await cdp.send('Page.reload', {});
+    await waitFor(cdp, "document.readyState==='complete'");
+  }
+
+  const ready = await waitFor(cdp, "Boolean(document.querySelector('ytmusic-app'))", 20000);
+  if (!ready) {
+    const diag = await cdp
+      .evaluate(
+        "({url:location.href, title:document.title, " +
+          "body:(document.body?document.body.innerText:'').slice(0,120)})",
+      )
+      .catch(() => null);
+    throw new Error(
+      'YouTube Music did not finish loading in headless Chrome' +
+        (diag ? `: ${JSON.stringify(diag)}` : ''),
+    );
+  }
+  if (!(await signedIn())) {
+    throw new Error(
+      'Headless player is not signed in. Sign in at https://music.youtube.com in Chrome, then retry.',
+    );
+  }
+  await cdp.send('Page.bringToFront').catch(() => undefined);
+  return cdp;
+}
+
+/**
+ * Headless implementation of TabBackend. Chrome is started lazily on first use,
+ * so commands that only need the API never launch a browser.
+ */
+export class HeadlessTab implements TabBackend {
+  private player: Promise<Cdp> | null = null;
+  private active: Cdp | null = null;
+
+  private conn(): Promise<Cdp> {
+    if (!this.player) {
+      this.player = connectPlayer().then((cdp) => {
+        this.active = cdp;
+        return cdp;
+      });
+    }
+    return this.player;
+  }
+
+  private async withRetry<T>(fn: (cdp: Cdp) => Promise<T>): Promise<T> {
+    try {
+      return await fn(await this.conn());
+    } catch (e) {
+      if (!/closed|connect|target/i.test((e as Error).message)) throw e;
+      this.reset();
+      return await fn(await this.conn());
+    }
+  }
+
+  async js<T = unknown>(expression: string): Promise<T> {
+    const value = await this.withRetry((cdp) => cdp.evaluate<T>(expression));
+    return (value === undefined ? null : value) as T;
+  }
+
+  async raw(js: string): Promise<string> {
+    const value = await this.withRetry((cdp) => cdp.evaluate(js));
+    return JSON.stringify(value ?? null);
+  }
+
+  /** Drop the connection; the detached browser keeps running. */
+  reset() {
+    this.active?.close();
+    this.active = null;
+    this.player = null;
+  }
+
+  async close() {
+    this.reset();
+  }
+}
+
+export interface HeadlessStatus {
+  running: boolean;
+  port: number;
+  profile: string;
+  browser?: string;
+  page?: string;
+  signedIn?: boolean;
+}
+
+export async function headlessStatus(): Promise<HeadlessStatus> {
+  const info = await browserVersion();
+  if (!info) return { running: false, port: HEADLESS_PORT, profile: HEADLESS_PROFILE };
+  let page: string | undefined;
+  let signedIn: boolean | undefined;
+  try {
+    const target = (await getJson('/json/list'))?.find?.(
+      (t: any) => t.type === 'page' && String(t.url).includes('music.youtube.com'),
+    );
+    page = target?.url;
+    if (target?.webSocketDebuggerUrl) {
+      const cdp = await Cdp.connect(target.webSocketDebuggerUrl);
+      signedIn = Boolean(
+        await cdp
+          .evaluate("Boolean(window.ytcfg&&ytcfg.get&&ytcfg.get('LOGGED_IN'))")
+          .catch(() => false),
+      );
+      cdp.close();
+    }
+  } catch {
+    /* status is best-effort */
+  }
+  return {
+    running: true,
+    port: HEADLESS_PORT,
+    profile: HEADLESS_PROFILE,
+    browser: info.Browser,
+    page,
+    signedIn,
+  };
+}
+
+export async function startHeadless(): Promise<HeadlessStatus> {
+  await launchBrowser();
+  const cdp = await connectPlayer();
+  const status = await headlessStatus();
+  cdp.close();
+  return status;
+}
+
+export async function stopHeadless(): Promise<boolean> {
+  const info = await browserVersion();
+  if (!info?.webSocketDebuggerUrl) return false;
+  const browser = await Cdp.connect(info.webSocketDebuggerUrl);
+  try {
+    await browser.send('Browser.close', {}, 5000);
+  } catch {
+    /* closing drops the connection */
+  }
+  browser.close();
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    if (!(await browserVersion())) return true;
+    await sleep(200);
+  }
+  return false;
+}

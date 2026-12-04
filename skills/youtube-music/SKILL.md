@@ -6,18 +6,23 @@ description: Control the signed-in YouTube Music client from the shell with the 
 # YouTube Music (`ytm`)
 
 `ytm` is a TypeScript CLI at `~/code/private/youtube-music-cli` (linked on PATH).
-It drives the YouTube Music tab already signed in to Chrome. Always prefer
-`--json` when you need to parse the result; human output otherwise.
+It drives the YouTube Music web client that is signed in to Chrome. By default it
+runs a private, windowless Chrome of its own (`--headless`); `--tab` drives the
+YouTube Music tab in your open Chrome instead, and `YTM_BACKEND` picks a default.
+Always prefer `--json` when you need to parse the result; human output otherwise.
 
 ## Before anything else
 
 If a command fails, run `ytm doctor` first. It reports:
-- the Chrome tab (`tab`),
+- the backend (`backend`) and player state (`player`),
 - session cookies (`cookies`),
 - API access and library album count (`albums`),
 - current playback.
 
-The YouTube Music tab must be open in Chrome (`https://music.youtube.com`).
+Nothing needs to be open with the default headless backend. `ytm browser start`
+launches it, `ytm browser status` shows whether it is running and signed in, and
+`ytm browser stop` quits it. With `--tab`, the YouTube Music tab
+(`https://music.youtube.com`) must be open in Chrome.
 
 ## Commands
 
@@ -71,12 +76,15 @@ ytm download status
 
 - `--json` can go before or after the command.
 - Album and playlist names with spaces/apostrophes must be one quoted argument.
-- Download commands bring the YouTube Music tab to the front; the album action
-  menus only render in a visible tab. `download missing` holds focus while it runs.
+- With `--tab`, download commands bring the YouTube Music tab to the front; the
+  album action menus only render in a visible tab, so `download missing` holds
+  focus while it runs. The headless backend needs no focus.
 - The current player does not expose a media element, so there is **no seek or
   absolute volume** command. Do not promise those.
-- Playback controls act on the player bar of the signed-in tab; they do not open
-  the YouTube Music app/PWA.
+- Playback controls act on the player bar of the signed-in player; they do not
+  open the YouTube Music app/PWA.
+- `ytm browser stop` shuts the headless player down; `ytm pause` only stops the
+  music. The headless player keeps running between commands on purpose.
 - `album state` returns `downloaded` / `not_downloaded`; downloads are
   device/profile-specific and do not sync to other devices.
 - Exit code 1 and a line starting with `error:` means the command failed; include

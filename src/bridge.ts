@@ -1,4 +1,7 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const run = promisify(execFile);
 
 const APPLESCRIPT = `
 set jsB64 to "__B64__"
@@ -19,27 +22,39 @@ return "__YTM_NO_TAB__"
 
 export class JSError extends Error {}
 
-export class Tab {
-  raw(js: string): string {
+/** A JavaScript execution target on the real YouTube Music web client. */
+export interface TabBackend {
+  /** Evaluate an expression inside the player page. */
+  js<T = unknown>(expression: string): Promise<T>;
+  /** Evaluate raw JavaScript and return the stringified result. */
+  raw(js: string): Promise<string>;
+  /** Release any long-lived connection so the process can exit. */
+  close?(): Promise<void>;
+}
+
+/** Runs JavaScript in the YouTube Music tab of the user's running Chrome. */
+export class Tab implements TabBackend {
+  async raw(js: string): Promise<string> {
     const b64 = Buffer.from(js, 'utf8').toString('base64');
     const script = APPLESCRIPT.replace('__B64__', b64);
-    const out = execFileSync('osascript', ['-e', script], {
+    const { stdout } = await run('osascript', ['-e', script], {
       encoding: 'utf8',
       maxBuffer: 16 * 1024 * 1024,
-    }).trim();
+    });
+    const out = stdout.trim();
     if (out === '__YTM_NO_TAB__') {
       throw new JSError(
-        'No YouTube Music tab. Open https://music.youtube.com in Chrome.',
+        'No YouTube Music tab. Open https://music.youtube.com in Chrome, or run with --headless.',
       );
     }
     return out;
   }
 
-  js<T = unknown>(expression: string): T {
+  async js<T = unknown>(expression: string): Promise<T> {
     const wrapped =
       `JSON.stringify((function(){ try { return (${expression}); } ` +
       `catch(e) { return {__error: String(e && e.stack || e)}; } })())`;
-    const out = this.raw(wrapped);
+    const out = await this.raw(wrapped);
     if (out === '' || out === 'missing value') return null as T;
     let value: unknown;
     try {

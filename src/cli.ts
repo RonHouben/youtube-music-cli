@@ -13,16 +13,32 @@ import {
   searchSongs,
 } from './api.js';
 import { readChromeCookies } from './chrome-cookies.js';
-import { Client } from './client.js';
+import {
+  HEADLESS_PORT,
+  HEADLESS_PROFILE,
+  headlessStatus,
+  startHeadless,
+  stopHeadless,
+} from './cdp.js';
+import { Client, type Backend } from './client.js';
+
+function backendFromArgv(): Backend {
+  const argv = process.argv.slice(2);
+  if (argv.includes('--tab')) return 'tab';
+  if (argv.includes('--headless')) return 'headless';
+  return process.env.YTM_BACKEND === 'tab' ? 'tab' : 'headless';
+}
 
 const program = new Command();
-const client = new Client();
+const client = new Client(backendFromArgv());
 
 program
   .name('ytm')
   .description('Control the signed-in YouTube Music client from the terminal')
-  .version('0.1.0')
+  .version('1.1.0')
   .option('--json', 'machine-readable output')
+  .option('--headless', 'drive a private headless Chrome (default)')
+  .option('--tab', 'drive the YouTube Music tab in your running Chrome')
   .showHelpAfterError();
 
 const isJson = () => Boolean(program.opts().json);
@@ -79,8 +95,8 @@ program
 
 program.command('pause').description('pause playback').action(async () => {
   try {
-    client.pause();
-    const np = client.nowPlaying();
+    await client.pause();
+    const np = await client.nowPlaying();
     out(np, `⏸ ${np.title ?? 'nothing playing'}`);
   } catch (e) {
     fail(e);
@@ -89,8 +105,8 @@ program.command('pause').description('pause playback').action(async () => {
 
 program.command('resume').description('resume playback').action(async () => {
   try {
-    client.play();
-    const np = client.nowPlaying();
+    await client.play();
+    const np = await client.nowPlaying();
     out(np, `▶ ${np.title ?? 'nothing playing'}`);
   } catch (e) {
     fail(e);
@@ -99,8 +115,8 @@ program.command('resume').description('resume playback').action(async () => {
 
 program.command('toggle').description('toggle play/pause').action(async () => {
   try {
-    client.toggle();
-    const np = client.nowPlaying();
+    await client.toggle();
+    const np = await client.nowPlaying();
     out(np, `${np.playing ? '▶' : '⏸'} ${np.title ?? 'nothing playing'}`);
   } catch (e) {
     fail(e);
@@ -116,7 +132,7 @@ for (const [name, fn, icon] of [
     .description(`${name === 'next' ? 'next' : 'previous'} track`)
     .action(async () => {
       try {
-        fn();
+        await fn();
         out({ ok: true }, icon);
       } catch (e) {
         fail(e);
@@ -126,7 +142,7 @@ for (const [name, fn, icon] of [
 
 program.command('now').description('show the current track').action(async () => {
   try {
-    const np = client.nowPlaying();
+    const np = await client.nowPlaying();
     out(
       np,
       np.title
@@ -142,7 +158,7 @@ program.command('now').description('show the current track').action(async () => 
 
 program.command('like').description('like the current track').action(async () => {
   try {
-    client.like(true);
+    await client.like(true);
     out({ liked: true }, '♥ liked');
   } catch (e) {
     fail(e);
@@ -151,7 +167,7 @@ program.command('like').description('like the current track').action(async () =>
 
 program.command('unlike').description('unlike the current track').action(async () => {
   try {
-    client.like(false);
+    await client.like(false);
     out({ liked: false }, '♡ unliked');
   } catch (e) {
     fail(e);
@@ -160,7 +176,7 @@ program.command('unlike').description('unlike the current track').action(async (
 
 program.command('mute').description('mute the player').action(async () => {
   try {
-    client.mute(true);
+    await client.mute(true);
     out({ muted: true }, '🔇 muted');
   } catch (e) {
     fail(e);
@@ -169,7 +185,7 @@ program.command('mute').description('mute the player').action(async () => {
 
 program.command('unmute').description('unmute the player').action(async () => {
   try {
-    client.mute(false);
+    await client.mute(false);
     out({ muted: false }, '🔊 unmuted');
   } catch (e) {
     fail(e);
@@ -182,7 +198,7 @@ program
   .action(async (state?: string) => {
     try {
       const on = state !== 'off';
-      client.shuffle(on);
+      await client.shuffle(on);
       out({ shuffle: on }, `shuffle ${on ? 'on' : 'off'}`);
     } catch (e) {
       fail(e);
@@ -362,8 +378,52 @@ download
   .description('show the client download queue')
   .action(async () => {
     try {
-      const progress = client.downloadProgress();
+      const progress = await client.downloadProgress();
       out({ progress }, progress ?? 'no active downloads');
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+// ---------------------------------------------------------------- browser
+const browser = program.command('browser').description('headless player lifecycle');
+browser
+  .command('start')
+  .description('launch the headless player and sign it in')
+  .action(async () => {
+    try {
+      const status = await startHeadless();
+      out(
+        status,
+        `headless player ready on port ${status.port}\n  profile: ${status.profile}\n  signed in: ${status.signedIn}`,
+      );
+    } catch (e) {
+      fail(e);
+    }
+  });
+browser
+  .command('stop')
+  .description('quit the headless player')
+  .action(async () => {
+    try {
+      const stopped = await stopHeadless();
+      out({ stopped }, stopped ? 'headless player stopped' : 'headless player was not running');
+    } catch (e) {
+      fail(e);
+    }
+  });
+browser
+  .command('status')
+  .description('show the headless player state')
+  .action(async () => {
+    try {
+      const status = await headlessStatus();
+      out(
+        status,
+        status.running
+          ? `running on port ${status.port}\n  browser: ${status.browser}\n  page: ${status.page ?? '(none)'}\n  signed in: ${status.signedIn}`
+          : `not running (port ${HEADLESS_PORT}, profile ${HEADLESS_PROFILE})`,
+      );
     } catch (e) {
       fail(e);
     }
@@ -372,13 +432,19 @@ download
 // ---------------------------------------------------------------- doctor
 program
   .command('doctor')
-  .description('check the browser tab, session cookies and API')
+  .description('check the player backend, session cookies and API')
   .action(async () => {
-    const report: Record<string, unknown> = {};
-    try {
-      report.tab = client.tab.js('({url:location.href, ready:document.readyState})');
-    } catch (e) {
-      report.tab = { error: e instanceof Error ? e.message : String(e) };
+    const report: Record<string, unknown> = { backend: client.backend };
+    if (client.backend === 'headless') {
+      report.player = await headlessStatus().catch((e) => ({
+        error: e instanceof Error ? e.message : String(e),
+      }));
+    } else {
+      try {
+        report.player = await client.tab.js('({url:location.href, ready:document.readyState})');
+      } catch (e) {
+        report.player = { error: e instanceof Error ? e.message : String(e) };
+      }
     }
     try {
       const cookies = readChromeCookies();
@@ -395,12 +461,20 @@ program
     } catch (e) {
       report.api = { error: e instanceof Error ? e.message : String(e) };
     }
-    try {
-      report.playback = client.nowPlaying();
-    } catch (e) {
-      report.playback = { error: e instanceof Error ? e.message : String(e) };
+    if (client.backend === 'tab' || (report.player as { running?: boolean })?.running) {
+      try {
+        report.playback = await client.nowPlaying();
+      } catch (e) {
+        report.playback = { error: e instanceof Error ? e.message : String(e) };
+      }
     }
     out(report, JSON.stringify(report, null, 2));
   });
 
-program.parseAsync().catch((e) => fail(e));
+program
+  .parseAsync()
+  .then(() => client.close())
+  .catch(async (e) => {
+    await client.close();
+    fail(e);
+  });

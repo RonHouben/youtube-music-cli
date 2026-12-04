@@ -1,19 +1,40 @@
 # youtube-music-cli
 
 `ytm` is a TypeScript CLI that controls the YouTube Music client signed in to
-Chrome: playback, library, playlists, search, and the offline downloads library.
+your Chrome profile: playback, library, playlists, search, and the offline
+downloads library.
 
 This file is the agent-facing entry point (`AGENTS.md`). The full portable skill
 is at `skills/youtube-music/SKILL.md` (Agent Skills format: `name` +
 `description` frontmatter and Markdown body).
 
+## Backends
+
+There are two player backends. Pick one with a flag or `YTM_BACKEND`:
+
+- **headless (default)** — `--headless`. `ytm` starts a private, windowless
+  Chrome with its own persistent profile
+  (`~/Library/Application Support/ytm/headless`), imports your Chrome cookies on
+  first use, and drives it over the DevTools protocol. No tab or window of yours
+  is used. The browser stays alive between commands, so audio keeps playing
+  after the CLI exits.
+- **tab** — `--tab`. Drives the `music.youtube.com` tab in the Chrome you already
+  have open. Requires that tab to exist and "Allow JavaScript from Apple Events"
+  to be enabled.
+
+Search and library reads use the YouTube API and the decrypted Chrome cookies, so
+they work without any browser.
+
 ## Ground rules
 
-- Run `ytm doctor` first if anything fails.
+- Run `ytm doctor` first if anything fails. It reports the backend, the player
+  state, cookies, API access and current playback.
 - Prefer `--json` when you need to parse output.
 - Quote album/playlist names with spaces or apostrophes as one argument.
-- The YouTube Music tab must be open in Chrome.
-- Download commands bring that tab to the front (menus render only when visible).
+- In `--tab` mode the YouTube Music tab must be open in Chrome.
+- Download commands need album menus to render; in `--tab` mode that means the
+  tab is brought to the front, so `download missing` holds focus while it runs.
+  The headless backend does not need focus.
 - There is no seek or absolute-volume command: the current player exposes no
   media element. Do not promise those.
 - Exit code 1 plus a line starting with `error:` means failure.
@@ -34,6 +55,8 @@ ytm playlist list | play "Jazz" | tracks "Jazz"
 ytm download missing --dry-run
 ytm download missing --limit 10
 ytm download status
+
+ytm browser start | stop | status  # headless player lifecycle
 ytm doctor
 ```
 
@@ -45,11 +68,13 @@ ytm doctor
 - "download everything missing" → dry-run first, report the count, then run it
   and report the stats.
 - "is <album> downloaded?" → `ytm album state "<album>"`.
+- "stop listening" → `ytm pause`; to shut the hidden browser down entirely use
+  `ytm browser stop`.
 
 ## Layout
 
 ```
-src/        CLI implementation
+src/        CLI implementation (cdp.ts = headless backend, bridge.ts = tab backend)
 skills/     portable AI skill(s)
 README.md   user documentation
 ```
