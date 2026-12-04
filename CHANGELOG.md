@@ -21,6 +21,9 @@
   volume and muted state plus the album art URL.
 - **Tests and CI**: `npm test` covers the seek/time parser; GitHub Actions builds
   and tests on push and pull request.
+- **Packaged releases**: tag pushes build and attach `YTMBar-<version>.dmg`,
+  `YTMBar-<version>.zip` (universal) and `youtube-music-cli-<version>.tgz`,
+  plus checksums. `menubar/package.sh` does the same locally.
 
 ### Changed
 

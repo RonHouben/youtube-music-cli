@@ -42,11 +42,41 @@ they never need a browser at all.
 
 ## Install
 
+Prebuilt artifacts are attached to every
+[release](https://github.com/RonHouben/youtube-music-cli/releases):
+
+| Asset | What it is |
+| --- | --- |
+| `YTMBar-<version>.dmg` / `.zip` | The menu bar app, universal (Apple silicon + Intel) |
+| `youtube-music-cli-<version>.tgz` | The `ytm` CLI, ready for `npm install -g` |
+| `SHA256SUMS` | Checksums for the above |
+
+### From a release
+
 ```bash
-cd ~/code/private/youtube-music-cli
+# CLI (Node.js 22+)
+npm install -g ./youtube-music-cli-<version>.tgz
+
+# App: open the DMG and drag YTMBar to Applications
+```
+
+The app is ad-hoc signed, not notarised (that needs a paid Apple Developer
+account), so the first launch may be blocked by Gatekeeper. Either right-click
+YTMBar.app → Open → Open, or:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/YTMBar.app
+```
+
+### From source
+
+```bash
+git clone https://github.com/RonHouben/youtube-music-cli
+cd youtube-music-cli
 npm install
 npm run build
 npm link          # puts `ytm` on your PATH
+menubar/build.sh  # builds ~/Applications/YTMBar.app
 ```
 
 ## Commands

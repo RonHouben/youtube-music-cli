@@ -1,0 +1,7 @@
+node_modules/
+menubar/
+docs/
+.github/
+src/
+*.log
+.DS_Store
