@@ -16,9 +16,10 @@ jobs:
   package:
     runs-on: macos-latest
     steps:
+      # Build from the triggering ref. For a tag push that is the tagged
+      # commit; for a manual dispatch it is the branch the workflow ran from,
+      # which matters when backfilling an older tag that predates this tooling.
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag || github.ref }}
 
       - uses: actions/setup-node@v4
         with:
