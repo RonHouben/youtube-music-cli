@@ -58,6 +58,7 @@ ytm next | prev
 ytm now
 ytm like | unlike
 ytm mute | unmute
+ytm volume [0-100|+10|-10|up|down]
 ytm shuffle [on|off]
 ytm repeat off|all|one
 
@@ -98,14 +99,35 @@ ytm library albums --json
 - In `--tab` mode the YouTube Music tab must stay open in Chrome, and download
   commands bring it to the front because album action menus only render in a
   visible tab. The headless backend has no such constraint.
-- Playback is driven through the player bar buttons. The current player does not
-  expose a media element, so `seek` and absolute volume are not available.
+- Playback is driven through the player bar buttons. Volume is set on the
+  player's media element (`ytm volume`), so it does not move YouTube's own volume
+  slider. There is no `seek` command yet.
 - Session cookies are read from the Chrome profile (`YTM_CHROME_PROFILE` to
   override). Sign in to <https://music.youtube.com> in Chrome once if the
   headless player reports it is not signed in.
 - Downloads remain device/profile-specific; they do not sync to other devices.
 - Headless playback is the same ad-supported player, so a free account still
   hears ads.
+
+## Menu bar app (YTMBar)
+
+`menubar/` builds a tiny native AppKit menu-bar app that shells out to `ytm`, so
+you can play, pause, skip and change volume without a terminal.
+
+```bash
+menubar/build.sh                 # builds ~/Applications/YTMBar.app
+open ~/Applications/YTMBar.app
+```
+
+- One Swift file, no dependencies, no Dock icon (`LSUIElement`), ~200 KB.
+- Menu: current track and artist, Play/Pause, Previous, Next, a volume slider,
+  Mute, Quit. The status icon is a note while playing, a pause glyph while paused,
+  and a crossed-out speaker at zero volume or when muted.
+- It polls `ytm now --json` every 2s and runs `ytm toggle|prev|next|mute|volume`
+  for the controls, so it always reflects whatever the CLI does.
+- `YTM_BIN=/path/to/ytm` overrides which binary it calls; by default it resolves
+  `ytm` through a login shell, so nvm-managed Node works.
+- Start at login: System Settings → General → Login Items → add YTMBar.
 
 ## Layout
 
@@ -117,6 +139,7 @@ src/
   api.ts             youtubei.js / ytmusic-api wrappers
   client.ts          playback + download actions (async, backend-agnostic)
   cli.ts             commander entrypoint
+menubar/           YTMBar menu-bar app (Swift, built by build.sh)
 skills/youtube-music/SKILL.md   portable agent skill
 AGENTS.md                      cross-agent entry point
 ```

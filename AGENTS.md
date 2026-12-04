@@ -35,8 +35,9 @@ they work without any browser.
 - Download commands need album menus to render; in `--tab` mode that means the
   tab is brought to the front, so `download missing` holds focus while it runs.
   The headless backend does not need focus.
-- There is no seek or absolute-volume command: the current player exposes no
-  media element. Do not promise those.
+- There is no seek command. Volume is available (`ytm volume 0-100`, `up`,
+  `down`, `+N`, `-N`), but it is applied to the player's media element, not
+  YouTube's own slider.
 - Exit code 1 plus a line starting with `error:` means failure.
 
 ## Quick reference
@@ -46,6 +47,7 @@ ytm play "Giant Steps"            # song
 ytm play --album "Kind Of Blue"   # album
 ytm pause | resume | toggle | next | prev | now
 ytm like | unlike | mute | unmute | shuffle on | repeat all
+ytm volume [0-100|+10|-10|up|down]
 
 ytm search "cool jazz" --kind albums --json
 ytm library albums --json
@@ -75,6 +77,7 @@ ytm doctor
 
 ```
 src/        CLI implementation (cdp.ts = headless backend, bridge.ts = tab backend)
+menubar/    YTMBar menu-bar app (Swift; build with menubar/build.sh)
 skills/     portable AI skill(s)
 README.md   user documentation
 ```

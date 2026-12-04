@@ -40,6 +40,7 @@ ytm like
 ytm unlike
 ytm mute
 ytm unmute
+ytm volume 0-100          # absolute, or: up / down / +10 / -10
 ytm shuffle on|off
 ytm repeat off|all|one
 ```
@@ -79,8 +80,9 @@ ytm download status
 - With `--tab`, download commands bring the YouTube Music tab to the front; the
   album action menus only render in a visible tab, so `download missing` holds
   focus while it runs. The headless backend needs no focus.
-- The current player does not expose a media element, so there is **no seek or
-  absolute volume** command. Do not promise those.
+- The current player has no seek command. Volume works (`ytm volume 0-100`), but
+  it is applied to the player's media element, so it does not move YouTube's own
+  volume slider; do not promise those two are the same.
 - Playback controls act on the player bar of the signed-in player; they do not
   open the YouTube Music app/PWA.
 - `ytm browser stop` shuts the headless player down; `ytm pause` only stops the

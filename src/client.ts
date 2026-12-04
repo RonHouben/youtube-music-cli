@@ -31,6 +31,9 @@ export interface NowPlaying {
   duration: number | null;
   playing: boolean;
   liked: boolean;
+  /** 0-100, or null when no media element exists yet. */
+  volume: number | null;
+  muted: boolean;
 }
 
 export interface DownloadResult {
@@ -538,6 +541,24 @@ end tell`;
     return await this.clickPlayerLabel(on ? 'Mute' : 'Unmute');
   }
 
+  async volumeState(): Promise<{ volume: number | null; muted: boolean }> {
+    const v = await this.tab.js<{ volume: number; muted: boolean } | null>(
+      `(()=>{const v=document.querySelector('video');` +
+        `return v?{volume:Math.round(v.volume*100),muted:v.muted}:null;})()`,
+    );
+    return { volume: v?.volume ?? null, muted: v?.muted ?? false };
+  }
+
+  /** Set absolute volume (0-100) on the player's media element. */
+  async setVolume(level: number): Promise<{ volume: number | null; muted: boolean }> {
+    const clamped = Math.max(0, Math.min(100, Math.round(level)));
+    await this.tab.js(
+      `(()=>{const v=document.querySelector('video'); if(!v) return false;` +
+        `v.muted=false; v.volume=${clamped}/100; return true;})()`,
+    );
+    return await this.volumeState();
+  }
+
   async shuffle(on = true): Promise<boolean> {
     const cur = await this.tab.js<string | null>(
       "(()=>{const b=Array.from(document.querySelectorAll('ytmusic-player-bar button'))" +
@@ -571,10 +592,18 @@ end tell`;
   }
 
   async nowPlaying(): Promise<NowPlaying> {
-    const bar = await this.tab.js<{ title: string | null; byline: string | null; time: string | null }>(
+    const bar = await this.tab.js<{
+      title: string | null;
+      byline: string | null;
+      time: string | null;
+      volume: number | null;
+      muted: boolean;
+    }>(
       "(()=>{const b=document.querySelector('ytmusic-player-bar'); if(!b) return null;" +
         "const g=s=>{const e=b.querySelector(s); return e?e.textContent.trim():null;};" +
-        "return {title:g('.title'), byline:g('.byline'), time:g('.time-info')};})()",
+        "const v=document.querySelector('video');" +
+        "return {title:g('.title'), byline:g('.byline'), time:g('.time-info')," +
+        "volume:v?Math.round(v.volume*100):null, muted:v?v.muted:false};})()",
     );
     const playing = Boolean(
       await this.tab.js<boolean>(
@@ -603,6 +632,8 @@ end tell`;
       duration,
       playing,
       liked,
+      volume: bar?.volume ?? null,
+      muted: bar?.muted ?? false,
     };
   }
 

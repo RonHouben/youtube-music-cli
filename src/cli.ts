@@ -143,10 +143,12 @@ for (const [name, fn, icon] of [
 program.command('now').description('show the current track').action(async () => {
   try {
     const np = await client.nowPlaying();
+    const level =
+      np.volume == null ? '' : ` • vol ${np.muted ? 'muted' : `${np.volume}%`}`;
     out(
       np,
       np.title
-        ? `${np.playing ? '▶' : '⏸'} ${np.title}\n  ${np.byline ?? ''}\n  ${np.time ?? ''}${
+        ? `${np.playing ? '▶' : '⏸'} ${np.title}\n  ${np.byline ?? ''}\n  ${np.time ?? ''}${level}${
             np.liked ? ' • ♥' : ''
           }`
         : 'Nothing playing',
@@ -191,6 +193,31 @@ program.command('unmute').description('unmute the player').action(async () => {
     fail(e);
   }
 });
+
+program
+  .command('volume [level]')
+  .description('get or set volume: 0-100, +10, -10, up, down')
+  .action(async (level?: string) => {
+    try {
+      const current = await client.volumeState();
+      if (level == null) {
+        out(current, `volume ${current.volume ?? '?'}%${current.muted ? ' (muted)' : ''}`);
+        return;
+      }
+      const cur = current.volume ?? 100;
+      const token = level.trim().toLowerCase();
+      let next: number;
+      if (token === 'up') next = cur + 10;
+      else if (token === 'down') next = cur - 10;
+      else if (/^[+-]\d+$/.test(token)) next = cur + Number(token);
+      else if (/^\d+$/.test(token)) next = Number(token);
+      else throw new Error(`Invalid volume "${level}": use 0-100, +N, -N, up or down`);
+      const res = await client.setVolume(next);
+      out(res, `volume ${res.volume}%${res.muted ? ' (muted)' : ''}`);
+    } catch (e) {
+      fail(e);
+    }
+  });
 
 program
   .command('shuffle [state]')
