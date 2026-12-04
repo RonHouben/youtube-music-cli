@@ -36,6 +36,7 @@ they never need a browser at all.
   <https://music.youtube.com> at least once
 - YouTube Music Premium (for downloads)
 - Node.js 22+ (uses the built-in `WebSocket` and `node:sqlite`)
+- macOS 13+ for the menu bar app's launch-at-login item (`SMAppService`)
 - Only for `--tab`: Chrome setting **View → Developer → Allow JavaScript from
   Apple Events**
 
@@ -114,8 +115,10 @@ ytm library albums --json
 
 ## Menu bar app (YTMBar)
 
+![YTMBar](docs/ytmbar.png)
+
 `menubar/` builds a tiny native AppKit menu-bar app that shells out to `ytm`, so
-you can play, pause, skip and change volume without a terminal.
+you can play, pause, skip and scroll through a track without a terminal.
 
 ```bash
 menubar/build.sh                 # builds ~/Applications/YTMBar.app
@@ -134,9 +137,17 @@ open ~/Applications/YTMBar.app
 - No volume control on purpose: loudness is macOS output volume, so there is one
   stage instead of the player's volume stacked underneath it. `ytm volume` and
   `ytm mute` still exist for scripting.
-- Space toggles play/pause while the window is open, and Escape closes it. The
-  window takes keyboard focus when it opens so those keys reach it.
-- `YTMBar --preview out.png [--dark]` renders the popover offscreen to a PNG,
+- Space toggles play/pause while the window is open, left/right arrows seek
+  ∓5s, and Escape closes it. The window takes keyboard focus when it opens so
+  those keys reach it.
+- Media keys (play/pause, next, previous) and the Now Playing panel are wired up
+  through `MPRemoteCommandCenter`, with title, artist, album, artwork and
+  position. The headless Chrome is launched with `HardwareMediaKeyHandling`
+  disabled so it does not also consume those keys.
+- Right-click the status icon for **Launch at Login** (`SMAppService`) and Quit.
+- If `ytm` fails, the footer shows the first `error:` line instead of silently
+  going blank.
+- `YTMBar --preview out.png [--dark]` renders the window offscreen to a PNG,
   which is handy for tweaking the layout without a GUI session.
 - It polls `ytm now --json` every 2s and runs `ytm toggle|prev|next|mute|volume`
   for the controls, so it always reflects whatever the CLI does.
@@ -153,11 +164,25 @@ src/
   bridge.ts          tab backend: AppleScript → execute javascript
   api.ts             youtubei.js / ytmusic-api wrappers
   client.ts          playback + download actions (async, backend-agnostic)
+  time.ts            seek/time parsing (unit tested)
   cli.ts             commander entrypoint
-menubar/           YTMBar menu-bar app (Swift, built by build.sh)
+menubar/             YTMBar menu-bar app (Swift, built by build.sh)
+docs/                screenshots
+.github/workflows/   CI (build + tests)
 skills/youtube-music/SKILL.md   portable agent skill
-AGENTS.md                      cross-agent entry point
+AGENTS.md            cross-agent entry point
+CHANGELOG.md         release notes
 ```
+
+## Development
+
+```bash
+npm run build        # tsc
+npm test             # node:test via tsx
+menubar/build.sh     # builds ~/Applications/YTMBar.app
+```
+
+CI runs `npm ci && npm run build && npm test` on every push and pull request.
 
 Nothing outside Node and the Chrome you already have is required: the DevTools
 client is hand-rolled on the built-in `WebSocket`, with no Puppeteer/Playwright

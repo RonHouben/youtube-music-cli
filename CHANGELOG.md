@@ -1,0 +1,51 @@
+# Changelog
+
+## 1.2.0 — 2026-12-04
+
+### Added
+
+- **Menu bar app (`YTMBar`)** in `menubar/`: a native AppKit/SwiftUI window that
+  shells out to `ytm`. Album art, track/artist, draggable playhead, transport,
+  like, and quit. No Dock icon, no dependencies.
+- **Media keys and Control Center.** The app registers
+  `MPRemoteCommandCenter`/`MPNowPlayingInfoCenter`, so play/pause, next and
+  previous work from the keyboard and the Now Playing panel.
+- **Launch at login**, toggled from the app's right-click menu
+  (`SMAppService`, no System Settings required).
+- **Keyboard control in the window:** space toggles play/pause, left/right
+  arrows seek ∓5s, escape closes it.
+- **Scrubbing**: drag the playhead to seek (throttled live seeks while dragging)
+  or click to jump.
+- **`ytm seek`**: seconds, `m:ss`, `h:mm:ss`, relative (`+15`/`-15`) and `50%`.
+- **`ytm volume`**: 0-100, `up`/`down`, or relative (`+10`/`-10`); `now` reports
+  volume and muted state plus the album art URL.
+- **Tests and CI**: `npm test` covers the seek/time parser; GitHub Actions builds
+  and tests on push and pull request.
+
+### Changed
+
+- Player control runs through a `TabBackend` interface, so the headless backend
+  and the AppleScript tab backend share one async client.
+- The player window is a borderless panel rather than `NSPopover`, because an
+  auto-hidden menu bar made the popover jump to the screen origin.
+- Menu bar icon has a fixed width and no longer jitters when playback state
+  changes.
+- The app has no volume slider on purpose: macOS output volume is the single
+  volume stage.
+
+## 1.1.0 — 2026-12-04
+
+### Added
+
+- **Headless player backend** (default) driving a private, windowless Chrome
+  over the DevTools protocol, with its own persistent profile. No tab of your
+  own is needed, and no new dependencies — the CDP client uses Node's built-in
+  `WebSocket`.
+- `--headless` / `--tab` flags and `YTM_BACKEND` to pick a backend.
+- `ytm browser start|stop|status` for the headless player's lifecycle.
+
+### Changed
+
+- Player control is asynchronous, and the CLI releases its connection on exit
+  instead of hanging.
+- `ytm doctor` reports the backend and player state.

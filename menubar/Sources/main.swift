@@ -1,5 +1,7 @@
 import AppKit
 import Combine
+import MediaPlayer
+import ServiceManagement
 import SwiftUI
 
 /// Mirrors the JSON printed by `ytm now --json`.
@@ -24,6 +26,7 @@ let debugLog = CommandLine.arguments.contains("--diagnose")
 final class PlayerModel: ObservableObject {
     @Published var state: NowPlaying?
     @Published private(set) var available = true
+    @Published private(set) var lastError: String?
 
     private let ytmPath: String
     private let queue = DispatchQueue(label: "com.ronhouben.ytmbar.cli")
@@ -54,9 +57,15 @@ final class PlayerModel: ObservableObject {
                   let next = try? JSONDecoder().decode(NowPlaying.self, from: data)
             else {
                 self.available = false
+                // `ytm` prints `error: ...` on failure; keep it for the footer.
+                let firstLine = output
+                    .split(separator: "\n")
+                    .first(where: { $0.hasPrefix("error:") }) ?? output.split(separator: "\n").first
+                self.lastError = firstLine.map(String.init) ?? "ytm did not respond"
                 return
             }
             self.available = true
+            self.lastError = nil
             self.state = next
         }
     }
@@ -73,6 +82,16 @@ final class PlayerModel: ObservableObject {
     /// would race the drag. `refresh` is used on release instead.
     func seek(_ seconds: Double, refresh: Bool = false) {
         run(["seek", String(Int(seconds.rounded()))]) { [weak self] _, _ in
+            if refresh { self?.refresh() }
+        }
+    }
+
+    /// Relative seek, resolved by the CLI against the player's live position.
+    /// Used for arrow keys so repeated presses accumulate instead of all
+    /// computing from the same 2-second-old snapshot.
+    func seek(by delta: Int, refresh: Bool = true) {
+        let argument = delta >= 0 ? "+\(delta)" : "\(delta)"
+        run(["seek", argument]) { [weak self] _, _ in
             if refresh { self?.refresh() }
         }
     }
@@ -346,9 +365,12 @@ struct PlayerView: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 9))
                     .foregroundStyle(.orange)
-                Text("ytm unavailable")
+                Text(model.lastError ?? "ytm unavailable")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(model.lastError ?? "ytm unavailable")
             }
             Spacer(minLength: 0)
             Button("Quit") { NSApp.terminate(nil) }
@@ -529,6 +551,14 @@ final class PlayerWindow {
                 case 49:  // space
                     self.model.send(["toggle"])
                     return nil
+                case 123:  // left arrow
+                    if debugLog { print("key left, elapsed", self.model.state?.elapsed ?? -1) }
+                    self.model.seek(by: -5)
+                    return nil
+                case 124:  // right arrow
+                    if debugLog { print("key right, elapsed", self.model.state?.elapsed ?? -1) }
+                    self.model.seek(by: 5)
+                    return nil
                 case 53:  // escape
                     self.hide()
                     return nil
@@ -547,48 +577,219 @@ final class PlayerWindow {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+enum LaunchAtLogin {
+    static var isEnabled: Bool {
+        if #available(macOS 13.0, *) { return SMAppService.mainApp.status == .enabled }
+        return false
+    }
+
+    static func set(_ enabled: Bool) {
+        guard #available(macOS 13.0, *) else { return }
+        do {
+            if enabled {
+                if SMAppService.mainApp.status != .enabled {
+                    try SMAppService.mainApp.register()
+                }
+            } else if SMAppService.mainApp.status == .enabled {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            NSLog("YTMBar: launch at login \(enabled ? "enable" : "disable") failed: \(error)")
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let model = PlayerModel()
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private var playerWindow: PlayerWindow!
     private var cancellables = Set<AnyCancellable>()
     private var lastIcon = ""
+    private let nowPlaying = MPNowPlayingInfoCenter.default()
+    private var artworkCache: [String: MPMediaItemArtwork] = [:]
+    private var artworkRequest: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         playerWindow = PlayerWindow(model: model)
+        configureStatusItem()
+        configureRemoteCommands()
 
+        model.$state
+            .receive(on: RunLoop.main)
+            .sink { [weak self] state in self?.apply(state) }
+            .store(in: &cancellables)
+    }
+
+    private func apply(_ state: NowPlaying?) {
+        let name = iconName(
+            playing: state?.playing ?? false,
+            muted: (state?.muted ?? false) || (state?.volume ?? 1) == 0
+        )
+        // Only touch the image when the symbol changes: reassigning it makes the
+        // status item re-layout for no reason.
+        if name != lastIcon {
+            lastIcon = name
+            statusItem.button?.image = statusSymbol(named: name)
+        }
+        updateNowPlaying(state)
+    }
+
+    private func configureStatusItem() {
         guard let button = statusItem.button else { return }
         lastIcon = iconName(playing: false, muted: false)
         button.image = statusSymbol(named: lastIcon)
         button.imagePosition = .imageOnly
         button.target = self
-        button.action = #selector(toggleWindow)
-        button.sendAction(on: [.leftMouseUp])
-
-        model.$state
-            .receive(on: RunLoop.main)
-            .sink { [weak self] state in
-                guard let self else { return }
-                let name = iconName(
-                    playing: state?.playing ?? false,
-                    muted: (state?.muted ?? false) || (state?.volume ?? 1) == 0
-                )
-                // Only touch the image when the symbol changes: reassigning it
-                // makes the status item re-layout for no reason.
-                guard name != self.lastIcon else { return }
-                self.lastIcon = name
-                self.statusItem.button?.image = statusSymbol(named: name)
-            }
-            .store(in: &cancellables)
+        button.action = #selector(statusClicked)
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
     }
 
-    @objc private func toggleWindow() {
-        playerWindow.toggle(relativeTo: statusItem.button)
+    // MARK: media keys / Control Center
+
+    private func configureRemoteCommands() {
+        let center = MPRemoteCommandCenter.shared()
+
+        center.playCommand.isEnabled = true
+        center.playCommand.addTarget { [weak self] _ in
+            self?.model.send(["resume"])
+            return .success
+        }
+        center.pauseCommand.isEnabled = true
+        center.pauseCommand.addTarget { [weak self] _ in
+            self?.model.send(["pause"])
+            return .success
+        }
+        center.togglePlayPauseCommand.isEnabled = true
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            self?.model.send(["toggle"])
+            return .success
+        }
+        center.nextTrackCommand.isEnabled = true
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            self?.model.send(["next"])
+            return .success
+        }
+        center.previousTrackCommand.isEnabled = true
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            self?.model.send(["prev"])
+            return .success
+        }
+        center.changePlaybackPositionCommand.isEnabled = true
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let event = event as? MPChangePlaybackPositionCommandEvent else {
+                return .commandFailed
+            }
+            self?.model.seek(event.positionTime, refresh: true)
+            return .success
+        }
+    }
+
+    private func updateNowPlaying(_ state: NowPlaying?) {
+        guard let state, let title = state.title, !title.isEmpty else {
+            nowPlaying.nowPlayingInfo = nil
+            return
+        }
+
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: title,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(state.elapsed ?? 0),
+            MPNowPlayingInfoPropertyPlaybackRate: state.playing ? 1.0 : 0.0,
+        ]
+        if let duration = state.duration {
+            info[MPMediaItemPropertyPlaybackDuration] = Double(duration)
+        }
+        if let byline = state.byline, !byline.isEmpty {
+            // "Artist • Album • Year"
+            let parts = byline.components(separatedBy: " • ")
+            if let artist = parts.first { info[MPMediaItemPropertyArtist] = artist }
+            if parts.count > 1 { info[MPMediaItemPropertyAlbumTitle] = parts[1] }
+        }
+        if let thumbnail = state.thumbnail {
+            prefetchArtwork(thumbnail)
+            if let artwork = artworkCache[thumbnail] {
+                info[MPMediaItemPropertyArtwork] = artwork
+            }
+        }
+
+        nowPlaying.playbackState = state.playing ? .playing : .paused
+        nowPlaying.nowPlayingInfo = info
+    }
+
+    private func prefetchArtwork(_ urlString: String) {
+        guard artworkCache[urlString] == nil, artworkRequest != urlString else { return }
+        guard let url = URL(string: urlString) else { return }
+        artworkRequest = urlString
+        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+            guard let self, let data, let image = NSImage(data: data) else { return }
+            let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            DispatchQueue.main.async {
+                self.artworkCache[urlString] = artwork
+                if self.artworkRequest == urlString { self.artworkRequest = nil }
+                self.updateNowPlaying(self.model.state)
+            }
+        }.resume()
+    }
+
+    // MARK: status item
+
+    @objc private func statusClicked() {
+        if NSApp.currentEvent?.type == .rightMouseUp {
+            showContextMenu()
+        } else {
+            playerWindow.toggle(relativeTo: statusItem.button)
+        }
+    }
+
+    private func showContextMenu() {
+        let menu = NSMenu()
+        let login = NSMenuItem(
+            title: "Launch at Login",
+            action: #selector(toggleLaunchAtLogin),
+            keyEquivalent: ""
+        )
+        login.target = self
+        login.state = LaunchAtLogin.isEnabled ? .on : .off
+        menu.addItem(login)
+        menu.addItem(.separator())
+        let quitItem = NSMenuItem(
+            title: "Quit YTMBar",
+            action: #selector(quit),
+            keyEquivalent: "q"
+        )
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        menu.delegate = self
+        statusItem.menu = menu
+        statusItem.button?.performClick(nil)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        statusItem.menu = nil
+    }
+
+    @objc private func toggleLaunchAtLogin() {
+        LaunchAtLogin.set(!LaunchAtLogin.isEnabled)
+    }
+
+    @objc private func quit() {
+        NSApp.terminate(nil)
     }
 }
 
 // MARK: - entry point
+
+/// Exercises the login item: `YTMBar --login-test` toggles it on, reports,
+/// then turns it back off so it leaves no trace.
+func loginTest() {
+    _ = NSApplication.shared
+    print("before:", LaunchAtLogin.isEnabled)
+    LaunchAtLogin.set(true)
+    print("after enable:", LaunchAtLogin.isEnabled)
+    LaunchAtLogin.set(false)
+    print("after disable:", LaunchAtLogin.isEnabled)
+}
 
 /// Reproduces the anchor bug without UI clicks: show the panel, synthesize
 /// clicks on the transport buttons, and print the window frame after each step.
@@ -735,6 +936,22 @@ func diagnose() {
             }
             delay += 2.5
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                print("before right arrow:", model.state?.elapsed ?? -1)
+                postKey(124, "\u{f703}")
+                // Twice, to prove repeated presses accumulate.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                    postKey(124, "\u{f703}")
+                }
+            }
+            delay += 2.5
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                model.refresh()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    print("after right arrow:", frame(), "elapsed:", model.state?.elapsed ?? -1)
+                }
+            }
+            delay += 2.5
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 postKey(53, "\u{1b}")
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                     print("after escape, visible:", player.isVisible)
@@ -775,6 +992,10 @@ func renderPreview(to path: String, dark: Bool) {
 }
 
 let arguments = CommandLine.arguments
+if arguments.contains("--login-test") {
+    loginTest()
+    exit(0)
+}
 if arguments.contains("--diagnose") {
     diagnose()
     exit(0)

@@ -21,6 +21,7 @@ import {
   stopHeadless,
 } from './cdp.js';
 import { Client, type Backend } from './client.js';
+import { parseSeek } from './time.js';
 
 function backendFromArgv(): Backend {
   const argv = process.argv.slice(2);
@@ -35,7 +36,7 @@ const client = new Client(backendFromArgv());
 program
   .name('ytm')
   .description('Control the signed-in YouTube Music client from the terminal')
-  .version('1.1.0')
+  .version('1.2.0')
   .option('--json', 'machine-readable output')
   .option('--headless', 'drive a private headless Chrome (default)')
   .option('--tab', 'drive the YouTube Music tab in your running Chrome')
@@ -53,32 +54,6 @@ const fail = (e: unknown): never => {
   console.error(`error: ${e instanceof Error ? e.message : String(e)}`);
   process.exit(1);
 };
-
-/** Parse "90", "1:30", "1:02:03", "+15", "-15" into a signed second count. */
-function parseClock(value: string): number {
-  const token = value.trim();
-  const sign = token.startsWith('-') ? -1 : 1;
-  const body = token.replace(/^[-+]/, '');
-  if (!/^\d+(:\d{1,2}){0,2}(\.\d+)?$/.test(body)) {
-    throw new Error(`Invalid time "${value}": use seconds, m:ss, h:mm:ss, +N, -N or N%`);
-  }
-  let seconds = 0;
-  for (const part of body.split(':').map(Number)) seconds = seconds * 60 + part;
-  return sign * seconds;
-}
-
-function parseSeek(input: string, current: number, duration: number | null): number {
-  const token = input.trim();
-  if (token.endsWith('%')) {
-    const pct = Number(token.slice(0, -1));
-    if (!Number.isFinite(pct)) throw new Error(`Invalid percentage "${input}"`);
-    if (!duration) throw new Error('Cannot seek by percentage before a track has loaded');
-    return (Math.max(0, Math.min(100, pct)) / 100) * duration;
-  }
-  const relative = token.startsWith('+') || token.startsWith('-');
-  const value = parseClock(token);
-  return relative ? Math.max(0, current + value) : value;
-}
 
 const clock = (seconds: number) =>
   `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
