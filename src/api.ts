@@ -1,0 +1,212 @@
+import { Innertube } from 'youtubei.js';
+import YTMusic from 'ytmusic-api';
+import { cookieHeader } from './chrome-cookies.js';
+
+export interface AlbumRef {
+  title: string;
+  artist: string;
+  year?: string;
+  browseId: string;
+}
+
+export interface SongRef {
+  title: string;
+  artist: string;
+  videoId: string;
+  duration?: string;
+}
+
+export interface PlaylistRef {
+  title: string;
+  playlistId: string;
+  subtitle?: string;
+}
+
+let innertubePromise: Promise<Innertube> | null = null;
+let scraperPromise: Promise<YTMusic> | null = null;
+const playlistCache = new Map<string, string>();
+
+async function innertube(): Promise<Innertube> {
+  if (!innertubePromise) {
+    innertubePromise = Innertube.create({ cookie: cookieHeader() });
+  }
+  return innertubePromise;
+}
+
+async function scraper(): Promise<YTMusic> {
+  if (!scraperPromise) {
+    scraperPromise = (async () => {
+      const yt = new YTMusic();
+      await yt.initialize();
+      return yt;
+    })();
+  }
+  return scraperPromise;
+}
+
+function flatten(node: any, out: any[] = []): any[] {
+  if (!node) return out;
+  if (Array.isArray(node)) {
+    for (const n of node) flatten(n, out);
+    return out;
+  }
+  if (typeof node !== 'object') return out;
+  if (node.item_type) {
+    out.push(node);
+    return out;
+  }
+  if (node.items) flatten(node.items, out);
+  if (node.contents) flatten(node.contents, out);
+  return out;
+}
+
+function splitSubtitle(subtitle: string): { artist: string; year?: string } {
+  const parts = (subtitle ?? '')
+    .split('•')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const year = parts.find((p) => /^\d{4}$/.test(p));
+  const artist = parts.find((p) => p !== 'Album' && p !== 'EP' && p !== year);
+  return { artist: artist ?? '', year };
+}
+
+export async function libraryAlbums(): Promise<AlbumRef[]> {
+  const yt = await innertube();
+  let lib: any = await yt.music.getLibrary();
+  lib = await lib.applyFilter('Albums');
+  const out: AlbumRef[] = [];
+  const collect = (contents: any) => {
+    for (const it of flatten(contents)) {
+      if (it.item_type !== 'album') continue;
+      const { artist, year } = splitSubtitle(it.subtitle?.toString?.() ?? '');
+      out.push({
+        title: it.title?.toString?.() ?? '',
+        artist,
+        year,
+        browseId: it.id,
+      });
+    }
+  };
+  collect(lib.contents);
+  while (lib.has_continuation) {
+    lib = await lib.getContinuation();
+    collect(lib.contents);
+  }
+  const seen = new Set<string>();
+  return out.filter((a) => {
+    const k = a.browseId || a.title;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+export async function findLibraryAlbum(query: string): Promise<AlbumRef | undefined> {
+  const albums = await libraryAlbums();
+  const n = query.trim().toLowerCase();
+  return (
+    albums.find((a) => a.title.toLowerCase() === n) ??
+    albums.find((a) => `${a.title} ${a.artist}`.toLowerCase() === n) ??
+    albums.find((a) => a.title.toLowerCase().includes(n)) ??
+    albums.find((a) => `${a.title} ${a.artist}`.toLowerCase().includes(n))
+  );
+}
+
+export async function albumPlaylistId(browseId: string): Promise<string | undefined> {
+  if (playlistCache.has(browseId)) return playlistCache.get(browseId);
+  const yt = await innertube();
+  const album: any = await yt.music.getAlbum(browseId);
+  const json = JSON.stringify(album.page ?? album);
+  const match = json.match(/OLAK5uy_[A-Za-z0-9_-]+/);
+  if (match) playlistCache.set(browseId, match[0]);
+  return match?.[0];
+}
+
+export async function searchSongs(query: string, limit = 10): Promise<SongRef[]> {
+  const yt = await scraper();
+  const songs: any[] = await yt.searchSongs(query);
+  return songs.slice(0, limit).map((s) => ({
+    title: s.name ?? '',
+    artist: s.artist?.name ?? '',
+    videoId: s.videoId,
+    duration: s.duration ? String(s.duration) : undefined,
+  }));
+}
+
+export async function searchAlbums(query: string, limit = 10): Promise<AlbumRef[]> {
+  const yt = await scraper();
+  const albums: any[] = await yt.searchAlbums(query);
+  return albums.slice(0, limit).map((a) => ({
+    title: a.name ?? '',
+    artist: a.artist?.name ?? '',
+    year: a.year ? String(a.year) : undefined,
+    browseId: a.albumId,
+  }));
+}
+
+export async function albumTracks(albumId: string): Promise<SongRef[]> {
+  const yt = await scraper();
+  const album: any = await yt.getAlbum(albumId);
+  return (album.songs ?? []).map((s: any) => ({
+    title: s.name ?? '',
+    artist: (s.artist?.name ?? album.artist?.name) ?? '',
+    videoId: s.videoId,
+    duration: s.duration ? String(s.duration) : undefined,
+  }));
+}
+
+export async function libraryPlaylists(): Promise<PlaylistRef[]> {
+  const yt = await innertube();
+  let lib: any = await yt.music.getLibrary();
+  lib = await lib.applyFilter('Playlists');
+  const out: PlaylistRef[] = [];
+  const collect = (contents: any) => {
+    for (const it of flatten(contents)) {
+      if (it.item_type !== 'playlist' && it.item_type !== 'album') continue;
+      let id = String(it.id ?? '');
+      if (id.startsWith('VL')) id = id.slice(2);
+      if (!id) continue;
+      out.push({
+        title: it.title?.toString?.() ?? '',
+        playlistId: id,
+        subtitle: it.subtitle?.toString?.(),
+      });
+    }
+  };
+  collect(lib.contents);
+  while (lib.has_continuation) {
+    lib = await lib.getContinuation();
+    collect(lib.contents);
+  }
+  return out;
+}
+
+export async function playlistTracks(playlistId: string): Promise<SongRef[]> {
+  const yt = await scraper();
+  const pl: any = await yt.getPlaylist(playlistId);
+  return (pl.songs ?? []).map((s: any) => ({
+    title: s.name ?? '',
+    artist: s.artist?.name ?? '',
+    videoId: s.videoId,
+    duration: s.duration ? String(s.duration) : undefined,
+  }));
+}
+
+export async function findPlaylist(query: string): Promise<PlaylistRef | undefined> {
+  const playlists = await libraryPlaylists();
+  const n = query.trim().toLowerCase();
+  return (
+    playlists.find((p) => p.title.toLowerCase() === n) ??
+    playlists.find((p) => p.title.toLowerCase().includes(n))
+  );
+}
+
+export async function accountName(): Promise<string> {
+  const yt = await innertube();
+  try {
+    const info: any = await yt.account.getInfo();
+    return info?.contents?.[0]?.account_name?.toString?.() ?? 'signed in';
+  } catch {
+    return 'signed in';
+  }
+}

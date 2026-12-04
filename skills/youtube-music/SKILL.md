@@ -1,0 +1,94 @@
+---
+name: YouTube Music
+description: Control the signed-in YouTube Music client from the shell with the `ytm` CLI — play/pause, search, library albums, playlists, and offline downloads. Use when the user asks to play music, control playback, inspect their YouTube Music library, or download/remove albums.
+---
+
+# YouTube Music (`ytm`)
+
+`ytm` is a TypeScript CLI at `~/code/private/youtube-music-cli` (linked on PATH).
+It drives the YouTube Music tab already signed in to Chrome. Always prefer
+`--json` when you need to parse the result; human output otherwise.
+
+## Before anything else
+
+If a command fails, run `ytm doctor` first. It reports:
+- the Chrome tab (`tab`),
+- session cookies (`cookies`),
+- API access and library album count (`albums`),
+- current playback.
+
+The YouTube Music tab must be open in Chrome (`https://music.youtube.com`).
+
+## Commands
+
+Playback:
+```bash
+ytm play "Giant Steps"            # search and play a song
+ytm play --album "Kind Of Blue"   # play an album
+ytm pause
+ytm resume
+ytm toggle
+ytm next
+ytm prev
+ytm now
+ytm like
+ytm unlike
+ytm mute
+ytm unmute
+ytm shuffle on|off
+ytm repeat off|all|one
+```
+
+Inspect:
+```bash
+ytm now --json
+ytm search "cool jazz" --kind songs --json
+ytm search "cool jazz" --kind albums --json
+ytm library albums --json
+ytm album tracks "Chet Baker Sings" --json
+ytm album state "Chet Baker Sings" --json
+ytm playlist list --json
+ytm playlist tracks "Jazz" --json
+```
+
+Play library content:
+```bash
+ytm album play "Chet Baker Sings"
+ytm playlist play "Jazz"
+```
+
+Downloads (offline library):
+```bash
+ytm album download "Chet Baker Sings"
+ytm album remove "Chet Baker Sings"
+ytm download missing --dry-run
+ytm download missing
+ytm download missing --limit 10
+ytm download status
+```
+
+## Notes
+
+- `--json` can go before or after the command.
+- Album and playlist names with spaces/apostrophes must be one quoted argument.
+- Download commands bring the YouTube Music tab to the front; the album action
+  menus only render in a visible tab. `download missing` holds focus while it runs.
+- The current player does not expose a media element, so there is **no seek or
+  absolute volume** command. Do not promise those.
+- Playback controls act on the player bar of the signed-in tab; they do not open
+  the YouTube Music app/PWA.
+- `album state` returns `downloaded` / `not_downloaded`; downloads are
+  device/profile-specific and do not sync to other devices.
+- Exit code 1 and a line starting with `error:` means the command failed; include
+  that text when reporting back.
+
+## Workflow hints
+
+- "Play X" → `ytm play "X"`. If the user means an album, use `--album`.
+- "Play my <album>" → prefer `ytm album play` (library, not catalog search).
+- "What's playing?" → `ytm now --json`.
+- "Download all missing albums" → `ytm download missing --dry-run` first, report
+  the count, then run `ytm download missing` and report the final stats.
+- For a specific album's download state, use `ytm album state`.
+
+Full docs: `~/code/private/youtube-music-cli/README.md`.
