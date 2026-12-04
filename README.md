@@ -101,7 +101,8 @@ ytm library albums --json
   visible tab. The headless backend has no such constraint.
 - Playback is driven through the player bar buttons. Volume is set on the
   player's media element (`ytm volume`), so it does not move YouTube's own volume
-  slider. There is no `seek` command yet.
+  slider. There is no `seek` command yet. `ytm now --json` also reports `volume`,
+  `muted` and the album art URL (`thumbnail`).
 - Session cookies are read from the Chrome profile (`YTM_CHROME_PROFILE` to
   override). Sign in to <https://music.youtube.com> in Chrome once if the
   headless player reports it is not signed in.
@@ -120,9 +121,12 @@ open ~/Applications/YTMBar.app
 ```
 
 - One Swift file, no dependencies, no Dock icon (`LSUIElement`), ~200 KB.
-- Menu: current track and artist, Play/Pause, Previous, Next, a volume slider,
-  Mute, Quit. The status icon is a note while playing, a pause glyph while paused,
-  and a crossed-out speaker at zero volume or when muted.
+- Click the status icon for a popover with album art, track and artist, a
+  progress bar with elapsed/total time, Previous / Play-Pause / Next, a Like
+  heart, a volume slider with mute, and Quit. The status icon is a note while
+  playing, a pause glyph while paused, and a crossed-out speaker when muted.
+- `YTMBar --preview out.png [--dark]` renders the popover offscreen to a PNG,
+  which is handy for tweaking the layout without a GUI session.
 - It polls `ytm now --json` every 2s and runs `ytm toggle|prev|next|mute|volume`
   for the controls, so it always reflects whatever the CLI does.
 - `YTM_BIN=/path/to/ytm` overrides which binary it calls; by default it resolves

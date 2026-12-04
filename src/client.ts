@@ -34,6 +34,8 @@ export interface NowPlaying {
   /** 0-100, or null when no media element exists yet. */
   volume: number | null;
   muted: boolean;
+  /** Album art URL from the player bar, if any. */
+  thumbnail: string | null;
 }
 
 export interface DownloadResult {
@@ -598,12 +600,15 @@ end tell`;
       time: string | null;
       volume: number | null;
       muted: boolean;
+      thumb: string | null;
     }>(
       "(()=>{const b=document.querySelector('ytmusic-player-bar'); if(!b) return null;" +
         "const g=s=>{const e=b.querySelector(s); return e?e.textContent.trim():null;};" +
         "const v=document.querySelector('video');" +
+        "const i=b.querySelector('img');" +
+        'const thumb=i?i.src.replace(/=w\\d+-h\\d+/,"=w120-h120"):null;' +
         "return {title:g('.title'), byline:g('.byline'), time:g('.time-info')," +
-        "volume:v?Math.round(v.volume*100):null, muted:v?v.muted:false};})()",
+        "volume:v?Math.round(v.volume*100):null, muted:v?v.muted:false, thumb};})()",
     );
     const playing = Boolean(
       await this.tab.js<boolean>(
@@ -634,6 +639,7 @@ end tell`;
       liked,
       volume: bar?.volume ?? null,
       muted: bar?.muted ?? false,
+      thumbnail: bar?.thumb ?? null,
     };
   }
 
