@@ -128,6 +128,8 @@ open ~/Applications/YTMBar.app
   progress bar with elapsed/total time, Previous / Play-Pause / Next, a Like
   heart, a volume slider with mute, and Quit. The status icon is a note while
   playing, a pause glyph while paused, and a crossed-out speaker when muted.
+- Space toggles play/pause while the window is open, and Escape closes it. The
+  window takes keyboard focus when it opens so those keys reach it.
 - `YTMBar --preview out.png [--dark]` renders the popover offscreen to a PNG,
   which is handy for tweaking the layout without a GUI session.
 - It polls `ytm now --json` every 2s and runs `ytm toggle|prev|next|mute|volume`

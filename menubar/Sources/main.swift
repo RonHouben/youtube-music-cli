@@ -466,14 +466,17 @@ final class PlayerWindow {
         if y < bounds.minY + 8 { y = bounds.minY + 8 }
 
         panel.setFrameOrigin(NSPoint(x: x, y: y))
-        panel.orderFrontRegardless()
-        panel.makeKey()
+        // Key events (space to toggle, escape to close) only reach a key window
+        // in the active app, so take focus while the window is open.
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
         installMonitors()
     }
 
     func hide() {
         panel.orderOut(nil)
         removeMonitors()
+        if NSApp.isActive { NSApp.hide(nil) }
     }
 
     /// The status item lives in a system window hugging the top of the screen.
@@ -517,11 +520,17 @@ final class PlayerWindow {
         )
         monitors.append(
             NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                if event.keyCode == 53 {  // escape
-                    self?.hide()
+                guard let self else { return event }
+                switch event.keyCode {
+                case 49:  // space
+                    self.model.send(["toggle"])
                     return nil
+                case 53:  // escape
+                    self.hide()
+                    return nil
+                default:
+                    return event
                 }
-                return event
             }
         )
     }
@@ -619,6 +628,24 @@ func diagnose() {
         }
     }
 
+    func postKey(_ code: UInt16, _ characters: String) {
+        guard
+            let event = NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: player.window.windowNumber,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: false,
+                keyCode: code
+            )
+        else { return }
+        NSApp.postEvent(event, atStart: false)
+    }
+
     DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
         print("screen:", NSStringFromRect(NSScreen.main?.frame ?? .zero))
         print(
@@ -654,8 +681,29 @@ func diagnose() {
                     }
                 }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay + 2.0) {
-                app.terminate(nil)
+            delay += 0.5
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                print("before space:", frame(), "playing:", model.state?.playing ?? false)
+                postKey(49, " ")
+            }
+            delay += 2.5
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                model.refresh()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    print(
+                        "after space:", frame(),
+                        "playing:", model.state?.playing ?? false,
+                        "title:", model.state?.title ?? "-"
+                    )
+                }
+            }
+            delay += 2.5
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                postKey(53, "\u{1b}")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    print("after escape, visible:", player.isVisible)
+                    app.terminate(nil)
+                }
             }
         }
     }
