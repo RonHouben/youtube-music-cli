@@ -30,14 +30,17 @@ and nothing in `/Applications`.
 Search and library reads go through the YouTube API using those same cookies, so
 they never need a browser at all.
 
+Playback is an ordinary Chrome media session, so the macOS **Now Playing** panel
+and the media keys (F8/F9, next/previous) control it — no companion menu bar app
+is needed.
+
 ## Requirements
 
 - macOS with Google Chrome installed and signed in to
   <https://music.youtube.com> at least once
 - YouTube Music Premium (for downloads)
-- Node.js 22+ only for a source install or the CLI tarball; the packaged app
-  ships its own Node runtime (uses the built-in `WebSocket` and `node:sqlite`)
-- macOS 13+ for the menu bar app's launch-at-login item (`SMAppService`)
+- Node.js 22+ only for a source install; the installer bundles its own runtime
+  (the CLI uses the built-in `WebSocket` and `node:sqlite`)
 - Only for `--tab`: Chrome setting **View → Developer → Allow JavaScript from
   Apple Events**
 
@@ -48,7 +51,7 @@ Prebuilt artifacts are attached to every
 
 | Asset | What it is |
 | --- | --- |
-| `YTMBar-<version>.pkg` | The installer. App in `/Applications` plus `ytm` on your PATH, with its own Node runtime and bundled CLI — no npm, no Node needed. |
+| `ytm-<version>.pkg` | Installs `ytm` in `/usr/local/bin`, with a bundled Node runtime and single-file CLI in `/usr/local/libexec/ytm`. No npm, no Node needed. |
 
 GitHub still adds its generated "Source code" archives to every release; those
 are not installable.
@@ -56,13 +59,9 @@ are not installable.
 ### From a release
 
 ```bash
+sudo installer -pkg ytm-<version>.pkg -target /
 # ...or just double-click the .pkg
-sudo installer -pkg YTMBar-<version>.pkg -target /
 ```
-
-The package is self-contained: the app carries its own universal Node runtime
-and a bundled copy of the CLI, and `/usr/local/bin/ytm` is a symlink into the app
-bundle. Nothing is downloaded at install time and no `npm` is involved.
 
 The build is ad-hoc signed, not notarised (that needs a paid Apple Developer
 account). macOS therefore refuses a freshly downloaded installer with "Apple
@@ -70,22 +69,14 @@ could not verify …", and recent versions no longer offer an Open button for
 `.pkg` files. Clear the quarantine flag, then open it:
 
 ```bash
-xattr -d com.apple.quarantine YTMBar-<version>.pkg
-open YTMBar-<version>.pkg        # or: sudo installer -pkg YTMBar-<version>.pkg -target /
+xattr -d com.apple.quarantine ytm-<version>.pkg
+open ytm-<version>.pkg
 ```
-
-Files installed by the package carry no quarantine flag, so the app itself
-launches normally afterwards.
-
-If an older `YTMBar.app` with the same bundle identifier already exists (for
-example a source build in `~/Applications`), macOS relocates the package's app
-into that copy instead of `/Applications`. Remove the old copy first if you
-want it in `/Applications`; `ytm` works with either location.
 
 Uninstall:
 
 ```bash
-sudo rm -rf /Applications/YTMBar.app /usr/local/bin/ytm
+sudo rm -rf /usr/local/bin/ytm /usr/local/libexec/ytm
 ```
 
 ### From source
@@ -96,7 +87,6 @@ cd youtube-music-cli
 npm install
 npm run build
 npm link          # puts `ytm` on your PATH
-menubar/build.sh  # builds ~/Applications/YTMBar.app
 ```
 
 ## Commands
@@ -163,49 +153,6 @@ ytm library albums --json
 - Headless playback is the same ad-supported player, so a free account still
   hears ads.
 
-## Menu bar app (YTMBar)
-
-![YTMBar](docs/ytmbar.png)
-
-`menubar/` builds a tiny native AppKit menu-bar app that shells out to `ytm`, so
-you can play, pause, skip and scroll through a track without a terminal.
-
-```bash
-menubar/build.sh                 # builds ~/Applications/YTMBar.app
-open ~/Applications/YTMBar.app
-```
-
-- One Swift file, no dependencies, no Dock icon (`LSUIElement`), ~200 KB.
-- The window is a borderless panel, not `NSPopover`: with an auto-hidden menu
-  bar the status item's window slides off-screen and `NSPopover` re-anchors to
-  the screen origin, which made it jump to the top-left after a transport click.
-- Click the status icon for a popover with album art, track and artist, a
-  playhead with elapsed/total time, Previous / Play-Pause / Next, a Like
-  heart, and Quit. Drag the playhead to scrub (it updates the player while you
-  drag) or click it to jump. The status icon is a note while playing, a pause
-  glyph while paused, and a crossed-out speaker when muted.
-- No volume control on purpose: loudness is macOS output volume, so there is one
-  stage instead of the player's volume stacked underneath it. `ytm volume` and
-  `ytm mute` still exist for scripting.
-- Space toggles play/pause while the window is open, left/right arrows seek
-  ∓5s, and Escape closes it. The window takes keyboard focus when it opens so
-  those keys reach it.
-- Media keys (play/pause, next, previous) and the Now Playing panel are wired up
-  through `MPRemoteCommandCenter`, with title, artist, album, artwork and
-  position. The headless Chrome is launched with `HardwareMediaKeyHandling`
-  disabled so it does not also consume those keys.
-- Right-click the status icon for **Launch at Login** (`SMAppService`) and Quit.
-- If `ytm` fails, the footer shows the first `error:` line instead of silently
-  going blank.
-- `YTMBar --preview out.png [--dark]` renders the window offscreen to a PNG,
-  which is handy for tweaking the layout without a GUI session.
-- It polls `ytm now --json` every 2s and runs `ytm toggle|prev|next|mute|volume`
-  for the controls, so it always reflects whatever the CLI does.
-- `YTM_BIN=/path/to/ytm` overrides which binary it calls. By default it uses
-  the CLI bundled in `YTMBar.app/Contents/Resources/cli` (launched directly),
-  falling back to `ytm` on the PATH via a login shell, so nvm installs work.
-- Start at login: System Settings → General → Login Items → add YTMBar.
-
 ## Layout
 
 ```
@@ -217,9 +164,8 @@ src/
   client.ts          playback + download actions (async, backend-agnostic)
   time.ts            seek/time parsing (unit tested)
   cli.ts             commander entrypoint
-menubar/             YTMBar menu-bar app (Swift, built by build.sh)
-docs/                screenshots
-.github/workflows/   CI (build + tests)
+scripts/             packaging (CLI .pkg with an embedded Node runtime)
+.github/workflows/   CI (build + tests) and release packaging
 skills/youtube-music/SKILL.md   portable agent skill
 AGENTS.md            cross-agent entry point
 CHANGELOG.md         release notes
@@ -230,7 +176,7 @@ CHANGELOG.md         release notes
 ```bash
 npm run build        # tsc
 npm test             # node:test via tsx
-menubar/build.sh     # builds ~/Applications/YTMBar.app
+scripts/package-cli.sh  # builds dist-release/ytm-<version>.pkg
 ```
 
 CI runs `npm ci && npm run build && npm test` on every push and pull request.

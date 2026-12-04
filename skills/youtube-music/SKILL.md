@@ -85,7 +85,7 @@ ytm download status
   relative (`+15`/`-15`) or percentages (`50%`). It works while paused too.
 - Volume works (`ytm volume 0-100`), but it is applied to the player's media
   element, so it does not move YouTube's own volume slider; do not promise those
-  two are the same. The menu bar app has no volume control on purpose.
+  two are the same.
 - Playback controls act on the player bar of the signed-in player; they do not
   open the YouTube Music app/PWA.
 - `ytm browser stop` shuts the headless player down; `ytm pause` only stops the

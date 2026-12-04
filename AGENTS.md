@@ -36,11 +36,9 @@ they work without any browser.
   tab is brought to the front, so `download missing` holds focus while it runs.
   The headless backend does not need focus.
 - `ytm seek` sets the player's `currentTime`; it accepts seconds (`90`), `m:ss`,
-  `h:mm:ss`, relative (`+15`, `-15`) and percentages (`50%`). The menu bar app's
-  playhead is draggable and calls it while you scrub.
+  `h:mm:ss`, relative (`+15`, `-15`) and percentages (`50%`).
 - Volume is available (`ytm volume 0-100`, `up`, `down`, `+N`, `-N`), applied to
-  the player's media element rather than YouTube's own slider. The menu bar app
-  deliberately has no volume control; it uses macOS output volume.
+  the player's media element rather than YouTube's own slider.
 - Exit code 1 plus a line starting with `error:` means failure.
 
 ## Quick reference
@@ -81,7 +79,7 @@ ytm doctor
 
 ```
 src/        CLI implementation (cdp.ts = headless backend, bridge.ts = tab backend)
-menubar/    YTMBar menu-bar app (Swift; build with menubar/build.sh)
+scripts/    packaging (CLI .pkg with an embedded Node runtime)
 skills/     portable AI skill(s)
 README.md   user documentation
 ```

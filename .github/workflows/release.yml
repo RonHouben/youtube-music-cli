@@ -58,15 +58,15 @@ jobs:
             -output "$RUNNER_TEMP/node-universal"
           echo "YTM_NODE_BIN=$RUNNER_TEMP/node-universal" >> "$GITHUB_ENV"
 
-      - name: Build YTMBar.pkg (app + CLI)
-        run: menubar/package.sh "${{ steps.version.outputs.version }}" dist-release
+      - name: Build ytm.pkg (CLI + embedded runtime)
+        run: scripts/package-cli.sh "${{ steps.version.outputs.version }}" dist-release
 
       - name: Attach to release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
         run: |
-          pkg="dist-release/YTMBar-${TAG#v}.pkg"
+          pkg="dist-release/ytm-${TAG#v}.pkg"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$pkg" --clobber
           else

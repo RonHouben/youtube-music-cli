@@ -156,7 +156,7 @@ async function launchBrowser(): Promise<string> {
       '--disable-background-timer-throttling',
       '--disable-backgrounding-occluded-windows',
       '--disable-renderer-backgrounding',
-      '--disable-features=CalculateNativeWinOcclusion,HardwareMediaKeyHandling',
+      '--disable-features=CalculateNativeWinOcclusion',
       '--lang=en-US',
       '--window-size=1280,900',
     ],

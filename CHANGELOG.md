@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.4.0 — 2026-12-04
+
+### Removed
+
+- The `YTMBar` menu bar app, its `menubar/` sources and screenshots. macOS's
+  Now Playing panel and media keys drive playback through Chrome's own media
+  session, so a second controller was redundant.
+- Nothing is installed into `/Applications` or `~/Applications` any more. If you
+  installed 1.3.x, remove the old app:
+  `sudo rm -rf /Applications/YTMBar.app ~/Applications/YTMBar.app`.
+
+### Changed
+
+- The release artifact is `ytm-<version>.pkg`. It installs `/usr/local/bin/ytm`
+  plus a bundled Node runtime and single-file CLI in `/usr/local/libexec/ytm`,
+  so no npm or Node is needed.
+- Headless Chrome no longer disables `HardwareMediaKeyHandling`, restoring
+  media-key and Now Playing control by the system.
+
 ## 1.3.1 — 2026-12-04
 
 ### Fixed
