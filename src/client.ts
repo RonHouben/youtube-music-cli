@@ -561,6 +561,27 @@ end tell`;
     return await this.volumeState();
   }
 
+  /** Jump to a position (seconds). Keeps the current play/pause state. */
+  async seek(seconds: number): Promise<{
+    position: number;
+    duration: number | null;
+    playing: boolean;
+  }> {
+    const target = Math.max(0, seconds);
+    const state = await this.tab.js<{
+      position: number;
+      duration: number | null;
+      playing: boolean;
+    } | null>(
+      `(()=>{const v=document.querySelector('video'); if(!v) return null;` +
+        `const d=isFinite(v.duration)?v.duration:null;` +
+        `v.currentTime=d===null?${target}:Math.min(${target},Math.max(0,d-0.25));` +
+        `return {position:v.currentTime,duration:d,playing:!v.paused};})()`,
+    );
+    if (!state) throw new Error('Nothing loaded to seek in');
+    return state;
+  }
+
   async shuffle(on = true): Promise<boolean> {
     const cur = await this.tab.js<string | null>(
       "(()=>{const b=Array.from(document.querySelectorAll('ytmusic-player-bar button'))" +

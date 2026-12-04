@@ -54,6 +54,35 @@ const fail = (e: unknown): never => {
   process.exit(1);
 };
 
+/** Parse "90", "1:30", "1:02:03", "+15", "-15" into a signed second count. */
+function parseClock(value: string): number {
+  const token = value.trim();
+  const sign = token.startsWith('-') ? -1 : 1;
+  const body = token.replace(/^[-+]/, '');
+  if (!/^\d+(:\d{1,2}){0,2}(\.\d+)?$/.test(body)) {
+    throw new Error(`Invalid time "${value}": use seconds, m:ss, h:mm:ss, +N, -N or N%`);
+  }
+  let seconds = 0;
+  for (const part of body.split(':').map(Number)) seconds = seconds * 60 + part;
+  return sign * seconds;
+}
+
+function parseSeek(input: string, current: number, duration: number | null): number {
+  const token = input.trim();
+  if (token.endsWith('%')) {
+    const pct = Number(token.slice(0, -1));
+    if (!Number.isFinite(pct)) throw new Error(`Invalid percentage "${input}"`);
+    if (!duration) throw new Error('Cannot seek by percentage before a track has loaded');
+    return (Math.max(0, Math.min(100, pct)) / 100) * duration;
+  }
+  const relative = token.startsWith('+') || token.startsWith('-');
+  const value = parseClock(token);
+  return relative ? Math.max(0, current + value) : value;
+}
+
+const clock = (seconds: number) =>
+  `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+
 async function playSong(query: string) {
   const songs = await searchSongs(query, 5);
   if (!songs.length) throw new Error(`No songs found for "${query}"`);
@@ -240,6 +269,28 @@ program
       const m = ['off', 'all', 'one'].includes(mode) ? mode : 'all';
       const res = await client.repeat(m as 'off' | 'all' | 'one');
       out({ mode: res }, `repeat: ${res}`);
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+program
+  .command('seek <position>')
+  .description('jump to a position: seconds, m:ss, h:mm:ss, +15, -15 or 50%')
+  .action(async (position: string) => {
+    try {
+      // Only relative and percentage forms need the current position.
+      const token = position.trim();
+      const needsContext = /^[+-]/.test(token) || token.endsWith('%');
+      const np = needsContext ? await client.nowPlaying() : null;
+      const target = parseSeek(position, np?.elapsed ?? 0, np?.duration ?? null);
+      const res = await client.seek(target);
+      out(
+        { ...res, target },
+        `⏩ ${clock(res.position)}${res.duration ? ` / ${clock(res.duration)}` : ''}${
+          res.playing ? '' : ' (paused)'
+        }`,
+      );
     } catch (e) {
       fail(e);
     }

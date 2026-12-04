@@ -17,6 +17,7 @@ struct NowPlaying: Decodable, Equatable {
 }
 
 let accent = Color(red: 0.95, green: 0.19, blue: 0.22)
+let debugLog = CommandLine.arguments.contains("--diagnose")
 
 // MARK: - model
 
@@ -66,6 +67,14 @@ final class PlayerModel: ObservableObject {
 
     func toggleLike() {
         send([(state?.liked ?? false) ? "unlike" : "like"])
+    }
+
+    /// Jump to a position in seconds. No refresh during scrubbing: the CLI
+    /// would race the drag. `refresh` is used on release instead.
+    func seek(_ seconds: Double, refresh: Bool = false) {
+        run(["seek", String(Int(seconds.rounded()))]) { [weak self] _, _ in
+            if refresh { self?.refresh() }
+        }
     }
 
     /// Runs `ytm <args>` through a login shell so nvm's node is on PATH.
@@ -153,11 +162,22 @@ struct IconButton: View {
 struct PlayerView: View {
     @ObservedObject var model: PlayerModel
 
+    @State private var scrub: Double?
+    @State private var hoveringBar = false
+    @State private var lastSeekAt = Date.distantPast
+
     private var state: NowPlaying? { model.state }
+
+    private var duration: Int { state?.duration ?? 0 }
 
     private var fraction: Double {
         guard let elapsed = state?.elapsed, let total = state?.duration, total > 0 else { return 0 }
         return min(1, max(0, Double(elapsed) / Double(total)))
+    }
+
+    private var shownElapsed: Int? {
+        guard let scrub, duration > 0 else { return state?.elapsed }
+        return Int(Double(duration) * scrub)
     }
 
     var body: some View {
@@ -189,7 +209,7 @@ struct PlayerView: View {
                 progress
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 56)
+            .frame(height: 62)
         }
     }
 
@@ -232,15 +252,50 @@ struct PlayerView: View {
     private var progress: some View {
         VStack(alignment: .leading, spacing: 3) {
             GeometryReader { geo in
+                let width = geo.size.width
+                let position = min(1, max(0, scrub ?? fraction))
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.12))
-                    Capsule()
-                        .fill(accent)
-                        .frame(width: max(0, geo.size.width * fraction))
+                    Capsule().fill(Color.primary.opacity(0.12)).frame(height: 3)
+                    Capsule().fill(accent).frame(width: width * position, height: 3)
+                    if hoveringBar || scrub != nil {
+                        Circle()
+                            .fill(accent)
+                            .frame(width: 9, height: 9)
+                            .offset(x: max(0, width * position - 4.5))
+                            .shadow(color: .black.opacity(0.3), radius: 1.5, y: 0.5)
+                    }
                 }
+                .frame(width: width, height: 3)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onHover { hoveringBar = $0 }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            guard duration > 0 else { return }
+                            let target = min(1, max(0, value.location.x / width))
+                            scrub = target
+                            if debugLog { print("scrub \(String(format: "%.2f", target))") }
+                            // Throttled while dragging so it audibly scratches
+                            // without queueing a process per mouse move.
+                            let now = Date()
+                            if now.timeIntervalSince(lastSeekAt) > 0.25 {
+                                lastSeekAt = now
+                                model.seek(Double(duration) * target)
+                            }
+                        }
+                        .onEnded { value in
+                            guard duration > 0 else { return }
+                            let target = min(1, max(0, value.location.x / width))
+                            if debugLog { print("scrub end \(String(format: "%.2f", target))") }
+                            model.seek(Double(duration) * target, refresh: true)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { scrub = nil }
+                        }
+                )
             }
-            .frame(height: 3)
-            Text("\(clock(state?.elapsed)) / \(clock(state?.duration))")
+            .frame(height: 12)
+
+            Text("\(clock(shownElapsed)) / \(clock(duration))")
                 .font(.system(size: 9.5, weight: .medium))
                 .monospacedDigit()
                 .foregroundStyle(.tertiary)
@@ -577,6 +632,21 @@ func diagnose() {
         }
     }
 
+    func drag(from x1: CGFloat, to x2: CGFloat, y: CGFloat) {
+        player.window.makeKey()
+        send(.leftMouseDown, at: NSPoint(x: x1, y: y))
+        let steps = 6
+        for step in 1...steps {
+            let x = x1 + (x2 - x1) * CGFloat(step) / CGFloat(steps)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06 * Double(step)) {
+                send(.leftMouseDragged, at: NSPoint(x: x, y: y))
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06 * Double(steps + 1)) {
+            send(.leftMouseUp, at: NSPoint(x: x2, y: y))
+        }
+    }
+
     func postKey(_ code: UInt16, _ characters: String) {
         guard
             let event = NSEvent.keyEvent(
@@ -605,7 +675,8 @@ func diagnose() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
             print("shown:", frame())
             // Play/pause sits on the transport row; prev/next are ±67pt away.
-            let row = player.window.frame.height - 100
+            let row = player.window.frame.height - 106
+            let bar = player.window.frame.height - 56
             let steps: [(String, CGFloat, CGFloat)] = [
                 ("play", 160, row),
                 ("next", 227, row),
@@ -631,6 +702,22 @@ func diagnose() {
                 }
             }
             delay += 0.5
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                print("drag on bar:", frame())
+                drag(from: 100, to: 250, y: bar)
+            }
+            delay += 3.0
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                model.refresh()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    print(
+                        "after drag:", frame(),
+                        "elapsed:", model.state?.elapsed ?? -1,
+                        "duration:", model.state?.duration ?? -1
+                    )
+                }
+            }
+            delay += 2.5
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 print("before space:", frame(), "playing:", model.state?.playing ?? false)
                 postKey(49, " ")

@@ -61,6 +61,7 @@ ytm mute | unmute
 ytm volume [0-100|+10|-10|up|down]
 ytm shuffle [on|off]
 ytm repeat off|all|one
+ytm seek 1:30 | +15 | -15 | 50%
 
 ytm search "cool jazz" --kind songs
 ytm search "cool jazz" --kind albums
@@ -99,10 +100,11 @@ ytm library albums --json
 - In `--tab` mode the YouTube Music tab must stay open in Chrome, and download
   commands bring it to the front because album action menus only render in a
   visible tab. The headless backend has no such constraint.
-- Playback is driven through the player bar buttons. Volume is set on the
-  player's media element (`ytm volume`), so it does not move YouTube's own volume
-  slider. There is no `seek` command yet. `ytm now --json` also reports `volume`,
-  `muted` and the album art URL (`thumbnail`).
+- Playback is driven through the player bar buttons. `ytm seek` sets the media
+  element's `currentTime` (accepting seconds, `m:ss`, `+15`/`-15`, or `50%`), so
+  it works whether the player is playing or paused. Volume is set the same way
+  (`ytm volume`), so it does not move YouTube's own volume slider. `ytm now
+  --json` also reports `volume`, `muted` and the album art URL (`thumbnail`).
 - Session cookies are read from the Chrome profile (`YTM_CHROME_PROFILE` to
   override). Sign in to <https://music.youtube.com> in Chrome once if the
   headless player reports it is not signed in.
@@ -125,9 +127,10 @@ open ~/Applications/YTMBar.app
   bar the status item's window slides off-screen and `NSPopover` re-anchors to
   the screen origin, which made it jump to the top-left after a transport click.
 - Click the status icon for a popover with album art, track and artist, a
-  progress bar with elapsed/total time, Previous / Play-Pause / Next, a Like
-  heart, and Quit. The status icon is a note while playing, a pause glyph while
-  paused, and a crossed-out speaker when muted.
+  playhead with elapsed/total time, Previous / Play-Pause / Next, a Like
+  heart, and Quit. Drag the playhead to scrub (it updates the player while you
+  drag) or click it to jump. The status icon is a note while playing, a pause
+  glyph while paused, and a crossed-out speaker when muted.
 - No volume control on purpose: loudness is macOS output volume, so there is one
   stage instead of the player's volume stacked underneath it. `ytm volume` and
   `ytm mute` still exist for scripting.

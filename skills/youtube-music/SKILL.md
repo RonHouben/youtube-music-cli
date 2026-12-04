@@ -41,6 +41,7 @@ ytm unlike
 ytm mute
 ytm unmute
 ytm volume 0-100          # absolute, or: up / down / +10 / -10
+ytm seek 1:30             # also: 90, +15, -15, 50%
 ytm shuffle on|off
 ytm repeat off|all|one
 ```
@@ -80,9 +81,11 @@ ytm download status
 - With `--tab`, download commands bring the YouTube Music tab to the front; the
   album action menus only render in a visible tab, so `download missing` holds
   focus while it runs. The headless backend needs no focus.
-- The current player has no seek command. Volume works (`ytm volume 0-100`), but
-  it is applied to the player's media element, so it does not move YouTube's own
-  volume slider; do not promise those two are the same.
+- `ytm seek` sets the player's `currentTime`: seconds (`90`), `m:ss`, `h:mm:ss`,
+  relative (`+15`/`-15`) or percentages (`50%`). It works while paused too.
+- Volume works (`ytm volume 0-100`), but it is applied to the player's media
+  element, so it does not move YouTube's own volume slider; do not promise those
+  two are the same. The menu bar app has no volume control on purpose.
 - Playback controls act on the player bar of the signed-in player; they do not
   open the YouTube Music app/PWA.
 - `ytm browser stop` shuts the headless player down; `ytm pause` only stops the

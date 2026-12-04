@@ -35,9 +35,12 @@ they work without any browser.
 - Download commands need album menus to render; in `--tab` mode that means the
   tab is brought to the front, so `download missing` holds focus while it runs.
   The headless backend does not need focus.
-- There is no seek command. Volume is available (`ytm volume 0-100`, `up`,
-  `down`, `+N`, `-N`), but it is applied to the player's media element, not
-  YouTube's own slider.
+- `ytm seek` sets the player's `currentTime`; it accepts seconds (`90`), `m:ss`,
+  `h:mm:ss`, relative (`+15`, `-15`) and percentages (`50%`). The menu bar app's
+  playhead is draggable and calls it while you scrub.
+- Volume is available (`ytm volume 0-100`, `up`, `down`, `+N`, `-N`), applied to
+  the player's media element rather than YouTube's own slider. The menu bar app
+  deliberately has no volume control; it uses macOS output volume.
 - Exit code 1 plus a line starting with `error:` means failure.
 
 ## Quick reference
@@ -48,6 +51,7 @@ ytm play --album "Kind Of Blue"   # album
 ytm pause | resume | toggle | next | prev | now
 ytm like | unlike | mute | unmute | shuffle on | repeat all
 ytm volume [0-100|+10|-10|up|down]
+ytm seek 1:30 | +15 | -15 | 50%
 
 ytm search "cool jazz" --kind albums --json
 ytm library albums --json
