@@ -126,8 +126,11 @@ open ~/Applications/YTMBar.app
   the screen origin, which made it jump to the top-left after a transport click.
 - Click the status icon for a popover with album art, track and artist, a
   progress bar with elapsed/total time, Previous / Play-Pause / Next, a Like
-  heart, a volume slider with mute, and Quit. The status icon is a note while
-  playing, a pause glyph while paused, and a crossed-out speaker when muted.
+  heart, and Quit. The status icon is a note while playing, a pause glyph while
+  paused, and a crossed-out speaker when muted.
+- No volume control on purpose: loudness is macOS output volume, so there is one
+  stage instead of the player's volume stacked underneath it. `ytm volume` and
+  `ytm mute` still exist for scripting.
 - Space toggles play/pause while the window is open, and Escape closes it. The
   window takes keyboard focus when it opens so those keys reach it.
 - `YTMBar --preview out.png [--dark]` renders the popover offscreen to a PNG,

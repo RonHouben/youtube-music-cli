@@ -64,14 +64,6 @@ final class PlayerModel: ObservableObject {
         run(args) { [weak self] _, _ in self?.refresh() }
     }
 
-    func setVolume(_ level: Double) {
-        send(["volume", String(Int(level.rounded()))])
-    }
-
-    func toggleMute() {
-        send([(state?.muted ?? false) ? "unmute" : "mute"])
-    }
-
     func toggleLike() {
         send([(state?.liked ?? false) ? "unlike" : "like"])
     }
@@ -161,9 +153,6 @@ struct IconButton: View {
 struct PlayerView: View {
     @ObservedObject var model: PlayerModel
 
-    @State private var volume: Double = 100
-    @State private var dragging = false
-
     private var state: NowPlaying? { model.state }
 
     private var fraction: Double {
@@ -171,26 +160,15 @@ struct PlayerView: View {
         return min(1, max(0, Double(elapsed) / Double(total)))
     }
 
-    private var volumeIcon: String {
-        if state?.muted == true || volume == 0 { return "speaker.slash.fill" }
-        if volume < 34 { return "speaker.fill" }
-        if volume < 67 { return "speaker.wave.1.fill" }
-        return "speaker.wave.2.fill"
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             header
             transport
-            volumeRow
             Divider().opacity(0.5)
             footer
         }
         .padding(14)
         .frame(width: 320)
-        .onReceive(model.$state) { incoming in
-            if !dragging, let level = incoming?.volume { volume = Double(level) }
-        }
     }
 
     // MARK: header
@@ -303,35 +281,6 @@ struct PlayerView: View {
             }
         }
         .frame(height: 34)
-    }
-
-    // MARK: volume
-
-    private var volumeRow: some View {
-        HStack(spacing: 9) {
-            Button(action: model.toggleMute) {
-                Image(systemName: volumeIcon)
-                    .font(.system(size: 11, weight: .medium))
-                    .frame(width: 18)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help((state?.muted ?? false) ? "Unmute" : "Mute")
-
-            Slider(value: $volume, in: 0...100) { editing in
-                dragging = editing
-                if !editing { model.setVolume(volume) }
-            }
-            .tint(accent)
-            .controlSize(.small)
-
-            Text("\(Int(volume.rounded()))%")
-                .font(.system(size: 10, weight: .medium))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .frame(width: 32, alignment: .trailing)
-        }
     }
 
     // MARK: footer
@@ -655,12 +604,12 @@ func diagnose() {
         player.show(relativeTo: button)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
             print("shown:", frame())
-            // Play/pause sits at the content centre; prev/next are ±67pt away.
+            // Play/pause sits on the transport row; prev/next are ±67pt away.
+            let row = player.window.frame.height - 100
             let steps: [(String, CGFloat, CGFloat)] = [
-                ("play", 160, 98),
-                ("next", 227, 98),
-                ("prev", 93, 98),
-                ("volume", 160, 30),
+                ("play", 160, row),
+                ("next", 227, row),
+                ("prev", 93, row),
             ]
             var delay = 0.0
             for step in steps {
