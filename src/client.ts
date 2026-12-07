@@ -554,10 +554,6 @@ end tell`;
     return await this.clickPlayerLabel(on ? 'Like' : 'Unlike');
   }
 
-  async mute(on = true): Promise<boolean> {
-    return await this.clickPlayerLabel(on ? 'Mute' : 'Unmute');
-  }
-
   /** Jump to a position (seconds). Keeps the current play/pause state. */
   async seek(seconds: number): Promise<{
     position: number;

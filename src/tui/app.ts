@@ -34,7 +34,7 @@ interface QueueItem {
 type Tone = 'info' | 'ok' | 'alert';
 
 const keys =
-  'space play/pause  n/p track  <-> seek  m mute  l like  s shuffle  r repeat  j/k queue  enter play  q quit';
+  'space play/pause  n/p track  <-> seek  l like  s shuffle  r repeat  j/k queue  enter play  q quit';
 const keysMedium =
   'space play  n/p skip  <-> seek  s shuffle  r repeat  j/k queue  q quit';
 const keysShort = 'space play  n/p skip  <-> seek  s shuf  r rep  j/k  q quit';
@@ -309,9 +309,6 @@ export class Tui {
         break;
       case 'right':
         void this.seekBy(5);
-        break;
-      case 'm':
-        void this.action(p?.muted ? 'unmuted' : 'muted', () => this.client.mute(!p?.muted));
         break;
       case 'l':
         void this.action(p?.liked ? 'unliked' : 'liked', () => this.client.like(!p?.liked));

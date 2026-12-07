@@ -99,7 +99,6 @@ ytm next | prev
 ytm now
 ytm tui                        # full-screen player with a live audio visualizer
 ytm like | unlike
-ytm mute | unmute
 ytm shuffle [on|off]
 ytm repeat off|all|one
 ytm seek 1:30 | +15 | -15 | 50%
@@ -157,7 +156,6 @@ ytm tui --no-queue     # single-pane layout
 | `space` | play / pause |
 | `n` / `p` | next / previous track |
 | `←` / `→` | seek −5s / +5s |
-| `m` | mute / unmute |
 | `l` | like / unlike |
 | `s` / `r` | shuffle / cycle repeat |
 | `j` / `k` | move in the queue |
@@ -192,8 +190,8 @@ ytm listen --learn         # press a pedal; prints the chord it sends
 ytm listen --map "ctrl+[=prev,ctrl+k=toggle,ctrl+]=next"
 ```
 
-Actions: `toggle`, `play`, `pause`, `next`, `prev`, `like`, `unlike`, `mute`,
-`unmute`, `seek_forward`, `seek_back`.
+Actions: `toggle`, `play`, `pause`, `next`, `prev`, `like`, `unlike`,
+`seek_forward`, `seek_back`.
 
 While it runs, `ytm listen` also remaps that device's keys to `F13`–`F19` with
 `hidutil`, so chords like `Ctrl+K` never reach the frontmost app (in Chrome that

@@ -38,8 +38,6 @@ ytm prev
 ytm now
 ytm like
 ytm unlike
-ytm mute
-ytm unmute
 ytm seek 1:30             # also: 90, +15, -15, 50%
 ytm shuffle on|off
 ytm repeat off|all|one
@@ -114,7 +112,7 @@ ytm download status
 
 - "Play X" → `ytm play "X"`. If the user means an album, use `--album`.
 - "Open a player in the terminal" / "show a visualizer" → `ytm tui` (interactive;
-  only in a real terminal). Keys: space, n/p, ←/→, m, l, s, r, j/k, enter, q.
+  only in a real terminal). Keys: space, n/p, ←/→, l, s, r, j/k, enter, q.
 - "Play my <album>" → prefer `ytm album play` (library, not catalog search).
 - "What's playing?" → `ytm now --json`.
 - "Download all missing albums" → `ytm download missing --dry-run` first, report

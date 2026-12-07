@@ -207,24 +207,6 @@ program.command('unlike').description('unlike the current track').action(async (
   }
 });
 
-program.command('mute').description('mute the player').action(async () => {
-  try {
-    await client.mute(true);
-    out({ muted: true }, '🔇 muted');
-  } catch (e) {
-    fail(e);
-  }
-});
-
-program.command('unmute').description('unmute the player').action(async () => {
-  try {
-    await client.mute(false);
-    out({ muted: false }, '🔊 unmuted');
-  } catch (e) {
-    fail(e);
-  }
-});
-
 program
   .command('rate [value]')
   .description('get or set playback speed: 1.25, 125%, up, down, reset')
@@ -320,8 +302,6 @@ async function runPedalAction(action: PedalAction) {
     case 'prev': await client.previous(); break;
     case 'like': await client.like(true); break;
     case 'unlike': await client.like(false); break;
-    case 'mute': await client.mute(true); break;
-    case 'unmute': await client.mute(false); break;
     case 'seek_forward':
     case 'seek_back':
     case 'seek_forward_far':

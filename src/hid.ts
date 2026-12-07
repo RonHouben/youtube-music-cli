@@ -19,8 +19,6 @@ export const ACTIONS = [
   'prev',
   'like',
   'unlike',
-  'mute',
-  'unmute',
   'seek_back',
   'seek_forward',
   'seek_back_far',

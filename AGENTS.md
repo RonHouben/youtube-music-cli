@@ -45,7 +45,7 @@ they work without any browser.
 ytm play "Giant Steps"            # song
 ytm play --album "Kind Of Blue"   # album
 ytm pause | resume | toggle | next | prev | now
-ytm like | unlike | mute | unmute | shuffle on | repeat all
+ytm like | unlike | shuffle on | repeat all
 ytm seek 1:30 | +15 | -15 | 50%
 
 ytm search "cool jazz" --kind albums --json

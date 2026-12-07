@@ -8,7 +8,7 @@
   progress; the player queue beside it; and a stage in the middle with a
   spinning record, a spectrum driven by the real audio (a WebAudio analyser
   injected into the page), drifting smoke and rising notes. Keys cover
-  play/pause, next/previous, seek, mute, like, shuffle, repeat, queue
+  play/pause, next/previous, seek, like, shuffle, repeat, queue
   navigation and jump-to-track. Colours downgrade from truecolor to 256/16, and
   the layout collapses the queue on narrow terminals. It keeps the last track
   and a status banner when the player stalls or signs out, reconnecting on its
@@ -16,10 +16,11 @@
 
 ### Removed
 
-- Volume control: the `ytm volume` command, the TUI `+`/`-` keys and the pedal's
-  `volume_up`/`volume_down` actions are gone, along with their client helpers.
-  The media-element volume never moved YouTube's own slider, so it tended to
-  disagree with what you heard. `ytm now` still reports the level read-only.
+- Volume and mute control: the `ytm volume`, `ytm mute` and `ytm unmute`
+  commands, the TUI `+`/`-`/`m` keys and the pedal's `volume_up`/`volume_down`/
+  `mute`/`unmute` actions are gone, along with their client helpers. They never
+  moved YouTube's own controls, so they tended to disagree with what you heard.
+  `ytm now` still reports the level and muted state read-only.
 
 ## 1.6.0 — 2026-12-04
 
