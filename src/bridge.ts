@@ -6,17 +6,26 @@ const run = promisify(execFile);
 const APPLESCRIPT = `
 set jsB64 to "__B64__"
 set jsCode to "eval(atob('" & jsB64 & "'))"
+set tabFound to false
+set jsError to ""
 tell application "Google Chrome"
     repeat with w in windows
         repeat with t in tabs of w
             try
                 if URL of t contains "music.youtube.com" then
-                    return execute t javascript jsCode
+                    set tabFound to true
+                    try
+                        return execute t javascript jsCode
+                    on error errMsg
+                        set jsError to errMsg
+                    end try
                 end if
             end try
         end repeat
     end repeat
 end tell
+if jsError is not "" then return "__YTM_JS_ERROR__" & jsError
+if tabFound then return "__YTM_JS_ERROR__executing JavaScript failed"
 return "__YTM_NO_TAB__"
 `;
 
@@ -46,6 +55,10 @@ export class Tab implements TabBackend {
       throw new JSError(
         'No YouTube Music tab. Open https://music.youtube.com in Chrome, or run with --headless.',
       );
+    }
+    if (out.startsWith('__YTM_JS_ERROR__')) {
+      const detail = out.slice('__YTM_JS_ERROR__'.length) || 'executing JavaScript failed';
+      throw new JSError(`Chrome could not run JavaScript in the YouTube Music tab: ${detail}`);
     }
     return out;
   }

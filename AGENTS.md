@@ -29,7 +29,8 @@ they work without any browser.
 
 - Run `ytm doctor` first if anything fails. It reports the backend, the player
   state, cookies, API access and current playback.
-- Prefer `--json` when you need to parse output.
+- Every command prints structured JSON by default; add `--text` for
+  human-readable output.
 - Quote album/playlist names with spaces or apostrophes as one argument.
 - In `--tab` mode the YouTube Music tab must be open in Chrome.
 - Download commands need album menus to render; in `--tab` mode that means the
@@ -37,7 +38,8 @@ they work without any browser.
   The headless backend does not need focus.
 - `ytm seek` sets the player's `currentTime`; it accepts seconds (`90`), `m:ss`,
   `h:mm:ss`, relative (`+15`, `-15`) and percentages (`50%`).
-- Exit code 1 plus a line starting with `error:` means failure.
+- Exit code 1 plus `{ "error": "…" }` on stderr means failure (`error: …` with
+  `--text`).
 
 ## Quick reference
 
@@ -46,10 +48,11 @@ ytm play "Giant Steps"            # song
 ytm play --album "Kind Of Blue"   # album
 ytm pause | resume | toggle | next | prev | now
 ytm like | unlike | shuffle on | repeat all
+ytm rate [100|75%|up|down]        # playback speed
 ytm seek 1:30 | +15 | -15 | 50%
 
-ytm search "cool jazz" --kind albums --json
-ytm library albums --json
+ytm search "cool jazz" --kind albums
+ytm library albums
 ytm album tracks|state|download|remove|play "Chet Baker Sings"
 ytm playlist list | play "Jazz" | tracks "Jazz"
 ytm queue list | add "Pink Moon"
@@ -57,8 +60,10 @@ ytm queue list | add "Pink Moon"
 ytm download missing --dry-run
 ytm download missing --limit 10
 ytm download status
+ytm downloads                     # offline albums/tracks on this device
 
 ytm browser start | stop | status  # headless player lifecycle
+ytm listen                         # Vidami Blue foot pedal → playback
 ytm doctor
 ```
 
@@ -66,7 +71,7 @@ ytm doctor
 
 - "play X" → `ytm play "X"`; if the user means an album, add `--album`.
 - "play my <album>" → `ytm album play "<album>"` (library, not catalog).
-- "what's playing?" → `ytm now --json`.
+- "what's playing?" → `ytm now`.
 - "queue X" / "play X next" → `ytm queue add "X"` (appends; there is no
   play-next command, and albums are not queued as a unit).
 - "what's in the queue?" → `ytm queue list`.

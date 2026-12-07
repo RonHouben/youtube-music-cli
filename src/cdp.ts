@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { JSError, type TabBackend } from './bridge.js';
 import { readChromeCookies } from './chrome-cookies.js';
 
-const CHROME =
+export const CHROME =
   process.env.YTM_CHROME ??
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 
@@ -303,7 +303,9 @@ export async function connectPlayer(): Promise<Cdp> {
 
   const href =
     (await cdp.evaluate<string>('location.href').catch(() => '')) || '';
-  const fresh = !href.includes('music.youtube.com');
+  // Consent pages embed the target in a `continue=` query parameter, so match
+  // the actual host instead of looking for the name anywhere in the URL.
+  const fresh = !/^https?:\/\/music\.youtube\.com\//i.test(href);
 
   // The profile may already hold its own session (from `ytm browser login`).
   // Copying Chrome's cookies over it - what used to happen on every reconnect -

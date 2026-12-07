@@ -121,6 +121,8 @@ ytm queue add "Pink Moon"      # add a song to the end of it
 
 ytm download missing [--dry-run] [--limit N]
 ytm download status
+ytm downloads                  # what is downloaded offline on this device
+ytm downloads --ids            # stored IDs only, no UI
 
 ytm browser start | stop | status   # headless player lifecycle
 ytm browser login              # sign the private profile in once
@@ -130,12 +132,18 @@ ytm listen                    # foot pedal (Vidami Blue) → playback
 ytm listen --learn            # print the chord each pedal sends
 ```
 
-Add `--json` before or after the command for machine-readable output:
+Every command prints structured JSON (one object or array) by default. Ask for
+human-readable output with the global `--text` flag, before or after the
+command:
 
 ```bash
-ytm now --json
-ytm library albums --json
+ytm now                # JSON: title, byline, elapsed, duration, playing, volume…
+ytm now --text         # ▶ or ⏸ line with the track, album and progress
+ytm library albums --text
 ```
+
+Errors follow the same rule: exit code 1 plus `{ "error": "…" }` on stderr
+(`error: …` with `--text`).
 
 ## TUI
 
@@ -173,29 +181,73 @@ screen and shows a banner — it reconnects on its own.
 It needs a real terminal (`isatty`); use `--tab` or the default headless backend
 like any other command.
 
-## Foot pedal (Vidami Blue)
+## Offline downloads
 
-The Vidami Blue is a Bluetooth HID keyboard, not a media remote: its pedals send
-key chords (`Ctrl+[` / `Ctrl+K` / `Ctrl+]` in one mode, `Ctrl+.` / `Ctrl+/` /
-`Ctrl+P` in another). YouTube Music ignores those, which is why the pedal appears
-unsupported.
-
-`ytm listen` reads the pedal's raw HID reports and maps each chord to a player
-action, so the pedal works with the headless player, with another app in front,
-and without any window open:
+Downloads are stored on the device, not on YouTube's servers, so there is no API
+call that lists them. `ytm downloads` reads the local IndexedDB store instead.
+With the default `--source auto` it uses the player when that works (and can ask
+the app's local downloads views for titles), otherwise it opens a throwaway
+headless Chrome on a copy of your Chrome profile's IndexedDB metadata — no
+AppleScript, no sign-in, no copy of the 13 GB of media.
 
 ```bash
-ytm listen                 # left=prev, middle=play/pause, right=next
-ytm listen --learn         # press a pedal; prints the chord it sends
-ytm listen --map "ctrl+[=prev,ctrl+k=toggle,ctrl+]=next"
+ytm downloads                # structured JSON: source, counts, albums, tracks
+ytm downloads --albums       # albums only
+ytm downloads --tracks       # tracks only
+ytm downloads --ids          # stored IDs only
+ytm downloads --source player          # force the player profile
+ytm downloads --source chrome-profile  # force the Chrome profile
+ytm downloads --profile "$HOME/Library/Application Support/Google/Chrome/Profile 1"
+```
+
+Only the LevelDB keys are read, so it works while Chrome is running. Titles and
+artists are opaque in the entity payloads; they come from the app's local
+`FEmusic_offline_*` views when the player is usable (`--tab` with *Allow
+JavaScript from Apple Events*, or a signed-in headless player). Otherwise the
+result lists the stored IDs. Downloads belong to one profile and do not sync.
+
+## Foot pedal (Vidami Blue)
+
+The Vidami Blue has five switches — Speed, Loop, Back, Play/Pause and Forward —
+and each one sends a different key chord on tap and on hold (all `Ctrl` chords,
+not media keys). YouTube Music ignores them, which is why the pedal looks
+unsupported.
+
+`ytm listen` reads the pedal's raw HID reports and maps the chords to player
+actions, so it works with the headless player, with another app in front, and
+with no window open:
+
+| Switch | Tap | Hold |
+| --- | --- | --- |
+| Speed | slower: 100 → 75 → 50 → 35 → 20% | back to 100% |
+| Loop | repeat the track | repeat off |
+| Back | back 5 seconds | back to the start |
+| Play/Pause | play / pause | normal speed, then play |
+| Forward | forward 5 seconds | forward 15 seconds |
+
+```bash
+ytm listen                                   # the mapping above
+ytm listen --learn                           # print the chord each switch sends
+ytm listen --map "ctrl+p=next,ctrl+,=next"   # override individual chords
+ytm listen --preset shift                    # firmware that sends Shift chords
+ytm rate 125%                                # playback speed (what Speed uses)
 ```
 
 Actions: `toggle`, `play`, `pause`, `next`, `prev`, `like`, `unlike`,
-`seek_forward`, `seek_back`.
+`seek_back`, `seek_forward`, `seek_back_far`, `seek_forward_far`, `restart`,
+`speed_down`, `speed_up`, `speed_reset`, `play_normal`, `repeat_one`,
+`repeat_off`.
 
-While it runs, `ytm listen` also remaps that device's keys to `F13`–`F19` with
+The defaults assume **Video Control mode**, the pedal's default: hold Speed and
+Forward, then tap Back to return to it (hold Speed and Forward, tap Play/Pause
+prints the current mode as text). The DAW and page-turning modes send different
+chords: run `ytm listen --learn`, press each switch, and pass what you see to
+`--map`. A mode switch itself shows up as a multi-key chord such as
+``ctrl+`+ctrl+,``.
+
+While it runs, `ytm listen` remaps that device's keys to `F13`–`F24` with
 `hidutil`, so chords like `Ctrl+K` never reach the frontmost app (in Chrome that
-would open the address bar) — it reads the original chord from the device and
+would open the address bar). It reads the original chord from the device and
 restores the mapping on exit. Match a different device with `--device <name>`;
 `--no-remap` leaves the chords visible to other apps.
 
@@ -216,7 +268,7 @@ helper path and connected pedal.
   visible tab. The headless backend has no such constraint.
 - Playback is driven through the player bar buttons. `ytm seek` sets the media
   element's `currentTime` (accepting seconds, `m:ss`, `+15`/`-15`, or `50%`), so
-  it works whether the player is playing or paused. `ytm now --json` also reports
+  it works whether the player is playing or paused. `ytm now` also reports
   `volume` (the media element's level, read-only), `muted` and the album art URL
   (`thumbnail`).
 - Session cookies are read from the Chrome profile (`YTM_CHROME_PROFILE` to

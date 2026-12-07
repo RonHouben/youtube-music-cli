@@ -64,8 +64,12 @@ export interface ChromeCookie {
   sameSite?: 'None' | 'Lax' | 'Strict';
 }
 
+export function chromeProfileDir(): string {
+  return process.env.YTM_CHROME_PROFILE ?? DEFAULT_PROFILE;
+}
+
 export function readChromeCookies(hostLike = '%youtube.com'): ChromeCookie[] {
-  const profile = process.env.YTM_CHROME_PROFILE ?? DEFAULT_PROFILE;
+  const profile = chromeProfileDir();
   const dbPath = join(profile, 'Cookies');
   if (!existsSync(dbPath)) {
     throw new Error(`Chrome cookie database not found at ${dbPath}`);

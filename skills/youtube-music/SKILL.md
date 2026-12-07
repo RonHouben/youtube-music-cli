@@ -9,7 +9,8 @@ description: Control the signed-in YouTube Music client from the shell with the 
 It drives the YouTube Music web client that is signed in to Chrome. By default it
 runs a private, windowless Chrome of its own (`--headless`); `--tab` drives the
 YouTube Music tab in your open Chrome instead, and `YTM_BACKEND` picks a default.
-Always prefer `--json` when you need to parse the result; human output otherwise.
+Every command prints structured JSON by default; pass `--text` for human-readable
+output.
 
 ## Before anything else
 
@@ -46,14 +47,14 @@ ytm tui                   # full-screen player + live audio visualizer (needs a 
 
 Inspect:
 ```bash
-ytm now --json
-ytm search "cool jazz" --kind songs --json
-ytm search "cool jazz" --kind albums --json
-ytm library albums --json
-ytm album tracks "Chet Baker Sings" --json
-ytm album state "Chet Baker Sings" --json
-ytm playlist list --json
-ytm playlist tracks "Jazz" --json
+ytm now
+ytm search "cool jazz" --kind songs
+ytm search "cool jazz" --kind albums
+ytm library albums
+ytm album tracks "Chet Baker Sings"
+ytm album state "Chet Baker Sings"
+ytm playlist list
+ytm playlist tracks "Jazz"
 ```
 
 Play library content:
@@ -62,15 +63,19 @@ ytm album play "Chet Baker Sings"
 ytm playlist play "Jazz"
 ```
 
-Foot pedal (Vidami Blue, or any HID keyboard via `--device`):
+Foot pedal (Vidami Blue: five switches, tap and hold; or any HID keyboard via
+`--device`):
 ```bash
-ytm listen                    # left=prev, middle=toggle, right=next
-ytm listen --learn            # press a pedal to print the chord it sends
-ytm listen --map "ctrl+[=prev,ctrl+k=toggle,ctrl+]=next"
+ytm listen                    # speed/loop/back/play/forward → playback
+ytm listen --learn            # press a switch to print the chord it sends
+ytm listen --map "ctrl+p=next,ctrl+,=next"
+ytm listen --preset shift     # firmware that sends Shift chords
+ytm rate 125%                 # playback speed
 ```
-The pedals send key chords, not media keys. `ytm listen` reads the raw HID
-reports and also remaps that device's keys to F13-F19 while it runs so the
-chords do not reach the frontmost app. Needs Input Monitoring for the terminal.
+The switches send key chords, not media keys. `ytm listen` reads the raw HID
+reports and also remaps that device's keys to F13-F24 while it runs so the
+chords do not reach the frontmost app. Defaults assume Video Control mode;
+run `ytm listen --learn` first, then `--map`. Needs Input Monitoring for the terminal.
 
 Queue (YouTube Music's own queue):
 ```bash
@@ -86,11 +91,14 @@ ytm download missing --dry-run
 ytm download missing
 ytm download missing --limit 10
 ytm download status
+ytm downloads [--ids] [--albums|--tracks]   # JSON: downloaded albums/tracks
+ytm downloads --source player|chrome-profile|auto
+ytm downloads --profile <chrome-profile-dir>
 ```
 
 ## Notes
 
-- `--json` can go before or after the command.
+- `--text` can go before or after the command.
 - Album and playlist names with spaces/apostrophes must be one quoted argument.
 - With `--tab`, download commands bring the YouTube Music tab to the front; the
   album action menus only render in a visible tab, so `download missing` holds
@@ -105,7 +113,7 @@ ytm download status
   there is no album-level queue command and no play-next.
 - `album state` returns `downloaded` / `not_downloaded`; downloads are
   device/profile-specific and do not sync to other devices.
-- Exit code 1 and a line starting with `error:` means the command failed; include
+- Exit code 1 and `{ "error": "…" }` on stderr means the command failed; include
   that text when reporting back.
 
 ## Workflow hints
@@ -114,9 +122,14 @@ ytm download status
 - "Open a player in the terminal" / "show a visualizer" → `ytm tui` (interactive;
   only in a real terminal). Keys: space, n/p, ←/→, l, s, r, j/k, enter, q.
 - "Play my <album>" → prefer `ytm album play` (library, not catalog search).
-- "What's playing?" → `ytm now --json`.
+- "What's playing?" → `ytm now`.
 - "Download all missing albums" → `ytm download missing --dry-run` first, report
   the count, then run `ytm download missing` and report the final stats.
+- "What do I have offline?" → `ytm downloads` (structured JSON). Downloads are
+  per device/profile; the default
+  `--source auto` reads the player profile when it can and otherwise reads your
+  Chrome profile directly (no AppleScript/sign-in needed). `--ids` returns
+  stored IDs; titles need the player or `--tab`.
 - For a specific album's download state, use `ytm album state`.
 
 Full docs: `~/code/private/youtube-music-cli/README.md`.

@@ -4,6 +4,31 @@
 
 ### Added
 
+- Every command now prints structured JSON by default instead of a one-line
+  summary; pass the global `--text` flag for the old human-readable output.
+  `--json` still works and is a no-op. Command errors are JSON too: exit code 1
+  with `{ "error": "…" }` on stderr (`error: …` under `--text`). Diagnostics and
+  progress such as `download missing` still go to stderr.
+
+- `ytm downloads`: lists downloaded albums and tracks by reading the local
+  IndexedDB store (`yt-player-local-media` index keys and
+  `PersistentEntityStoreDb` playlist keys) instead of probing each album's menu.
+  With `--source auto` it falls back to a throwaway headless Chrome on a copy of
+  your Chrome profile's metadata when the player isn't usable, so it works with
+  Chrome running and without AppleScript or sign-in. Output is always structured
+  JSON (`--ids` returns bare IDs and titles come from the local downloads views
+  when available). Downloads are device/profile-local.
+
+- `ytm rate [value]`: read or set playback speed (`1.25`, `125%`, `up`, `down`,
+  `reset`). Applied to the media element, so it is what the pedal's Speed switch
+  drives.
+
+- `ytm listen` now covers all five Vidami Blue switches with their tap and hold
+  chords instead of three pedals: Speed (cycle 100/75/50/35/20%),
+  Loop (repeat one / off), Back (5 s back / start), Play/Pause (toggle / normal
+  speed and play) and Forward (5 s / 15 s). `--preset shift` picks the Shift
+  chord set some firmware sends, and the per-device remap now uses F13-F24.
+
 - `ytm tui`: a full-screen terminal player. Header with track, album and
   progress; the player queue beside it; and a stage in the middle with a
   spinning record, a spectrum driven by the real audio (a WebAudio analyser

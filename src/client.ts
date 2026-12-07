@@ -103,7 +103,7 @@ end tell`;
   async navigate(url: string, readyJs = "document.readyState==='complete'", timeoutMs = 30000) {
     this.libraryReady = false;
     try {
-      await this.tab.js(`location.href=${JSON.stringify(url)}; 'nav'`);
+      await this.tab.js(`(()=>{location.href=${JSON.stringify(url)};return 'nav';})()`);
     } catch {
       /* navigation may kill the context momentarily */
     }
@@ -168,7 +168,9 @@ end tell`;
       let prev = -1;
       for (let i = 0; i < 30 && count !== prev; i++) {
         prev = count;
-        await this.tab.js("window.scrollTo(0, document.documentElement.scrollHeight); 's'");
+        await this.tab.js(
+          "(()=>{window.scrollTo(0,document.documentElement.scrollHeight);return 's';})()",
+        );
         await sleep(800);
         count = (await this.tab.js<number>(`document.querySelectorAll('${ITEM_SEL}').length`)) ?? 0;
       }

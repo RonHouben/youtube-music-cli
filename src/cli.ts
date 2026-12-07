@@ -34,6 +34,7 @@ import {
   type PedalAction,
 } from './hid.js';
 import { parseSeek } from './time.js';
+import { listOffline, reportJson } from './offline.js';
 import { runTui } from './tui/app.js';
 
 function backendFromArgv(): Backend {
@@ -50,21 +51,21 @@ program
   .name('ytm')
   .description('Control the signed-in YouTube Music client from the terminal')
   .version('1.6.0')
-  .option('--json', 'machine-readable output')
+  .option('--json', 'JSON output (the default)')
+  .option('--text', 'human-readable output instead of JSON')
   .option('--headless', 'drive a private headless Chrome (default)')
   .option('--tab', 'drive the YouTube Music tab in your running Chrome')
   .showHelpAfterError();
 
-const isJson = () => Boolean(program.opts().json);
+const isText = () => Boolean(program.opts().text);
 const out = (data: unknown, human: string) => {
-  if (isJson()) console.log(JSON.stringify(data, null, 2));
-  else console.log(human);
+  if (isText()) console.log(human);
+  else console.log(JSON.stringify(data, null, 2));
 };
-const log = (msg: string) => {
-  if (!isJson()) console.error(msg);
-};
+const log = (msg: string) => console.error(msg);
 const fail = (e: unknown): never => {
-  console.error(`error: ${e instanceof Error ? e.message : String(e)}`);
+  const message = e instanceof Error ? e.message : String(e);
+  console.error(isText() ? `error: ${message}` : JSON.stringify({ error: message }, null, 2));
   process.exit(1);
 };
 
@@ -407,7 +408,7 @@ program
           if (event.event !== 'press') return;
           const action = map[event.chord];
           if (opts.learn || !action) {
-            if (isJson()) console.log(JSON.stringify({ chord: event.chord, action: action ?? null }));
+            if (!isText()) console.log(JSON.stringify({ chord: event.chord, action: action ?? null }));
             else
               log(
                 `${event.chord}  ${
@@ -419,7 +420,7 @@ program
           chain = chain.then(async () => {
             try {
               await runPedalAction(action);
-              if (isJson()) console.log(JSON.stringify({ chord: event.chord, action }));
+              if (!isText()) console.log(JSON.stringify({ chord: event.chord, action }));
               else log(`${event.chord} → ${action}`);
             } catch (e) {
               console.error(`error: ${e instanceof Error ? e.message : String(e)}`);
@@ -669,6 +670,46 @@ download
       fail(e);
     }
   });
+
+program
+  .command('downloads')
+  .description('list albums and tracks downloaded for offline use (this device/profile) as JSON')
+  .option('--ids', 'list stored IDs only; skip the downloads views')
+  .option('--albums', 'albums only')
+  .option('--tracks', 'tracks only')
+  .option('--source <where>', 'player, chrome-profile, or auto', 'auto')
+  .option('--profile <dir>', 'Chrome profile directory to read')
+  .action(
+    async (opts: {
+      ids?: boolean;
+      albums?: boolean;
+      tracks?: boolean;
+      source: string;
+      profile?: string;
+    }) => {
+      try {
+        const source = opts.source === 'chrome' ? 'chrome-profile' : opts.source;
+        if (!['auto', 'player', 'chrome-profile'].includes(source)) {
+          throw new Error(`invalid source "${opts.source}": use player, chrome-profile or auto`);
+        }
+        const onlyAlbums = Boolean(opts.albums) && !opts.tracks;
+        const onlyTracks = Boolean(opts.tracks) && !opts.albums;
+        const report = await listOffline(client, {
+          names: !opts.ids,
+          albums: !onlyTracks,
+          tracks: !onlyAlbums,
+          source: source as 'auto' | 'player' | 'chrome-profile',
+          profile: opts.profile,
+        });
+        if (!report.counts.albums && !report.counts.tracks) {
+          log('No downloads found in the player profile or the Chrome profile.');
+        }
+        console.log(JSON.stringify(reportJson(report), null, 2));
+      } catch (e) {
+        fail(e);
+      }
+    },
+  );
 
 // ---------------------------------------------------------------- browser
 const browser = program.command('browser').description('headless player lifecycle');
