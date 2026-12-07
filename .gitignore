@@ -3,3 +3,4 @@ dist/
 dist-release/
 *.log
 .DS_Store
+native/hid-listen

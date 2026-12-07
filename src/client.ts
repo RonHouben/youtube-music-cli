@@ -481,6 +481,21 @@ end tell`;
     );
   }
 
+  /** Playback rate of the media element (1 = normal). */
+  async playbackRate(): Promise<number | null> {
+    return await this.tab.js<number | null>(
+      "(()=>{const v=document.querySelector('video'); return v?v.playbackRate:null})()",
+    );
+  }
+
+  async setPlaybackRate(rate: number): Promise<number | null> {
+    const clamped = Math.min(4, Math.max(0.1, rate));
+    return await this.tab.js<number | null>(
+      `(()=>{const v=document.querySelector('video'); if(!v) return null;` +
+        `v.playbackRate=${clamped}; return v.playbackRate;})()`,
+    );
+  }
+
   async playVideo(videoId: string, timeoutMs = 20000): Promise<NowPlaying> {
     await this.spa(
       { watchEndpoint: { videoId } },
@@ -541,24 +556,6 @@ end tell`;
 
   async mute(on = true): Promise<boolean> {
     return await this.clickPlayerLabel(on ? 'Mute' : 'Unmute');
-  }
-
-  async volumeState(): Promise<{ volume: number | null; muted: boolean }> {
-    const v = await this.tab.js<{ volume: number; muted: boolean } | null>(
-      `(()=>{const v=document.querySelector('video');` +
-        `return v?{volume:Math.round(v.volume*100),muted:v.muted}:null;})()`,
-    );
-    return { volume: v?.volume ?? null, muted: v?.muted ?? false };
-  }
-
-  /** Set absolute volume (0-100) on the player's media element. */
-  async setVolume(level: number): Promise<{ volume: number | null; muted: boolean }> {
-    const clamped = Math.max(0, Math.min(100, Math.round(level)));
-    await this.tab.js(
-      `(()=>{const v=document.querySelector('video'); if(!v) return false;` +
-        `v.muted=false; v.volume=${clamped}/100; return true;})()`,
-    );
-    return await this.volumeState();
   }
 
   /** Jump to a position (seconds). Keeps the current play/pause state. */

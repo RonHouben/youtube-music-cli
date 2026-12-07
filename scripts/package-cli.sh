@@ -30,6 +30,15 @@ mkdir -p "$lib" "$bin"
 cp "$node_bin" "$lib/node"
 chmod 755 "$lib/node"
 
+# Foot-pedal support (Vidami Blue) needs a small HID reader next to the bundle.
+if command -v swiftc >/dev/null 2>&1; then
+  swiftc -O "$root/native/hid-listen.swift" -o "$lib/hid-listen"
+  chmod 755 "$lib/hid-listen"
+  codesign --force --sign - "$lib/hid-listen" >/dev/null 2>&1 || true
+else
+  echo "warning: swiftc not found; building without foot-pedal support" >&2
+fi
+
 "$root/node_modules/.bin/esbuild" "$root/dist/cli.js" \
   --bundle --platform=node --format=cjs --target=node22 \
   --external:node:* \

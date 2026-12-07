@@ -40,10 +40,10 @@ ytm like
 ytm unlike
 ytm mute
 ytm unmute
-ytm volume 0-100          # absolute, or: up / down / +10 / -10
 ytm seek 1:30             # also: 90, +15, -15, 50%
 ytm shuffle on|off
 ytm repeat off|all|one
+ytm tui                   # full-screen player + live audio visualizer (needs a TTY)
 ```
 
 Inspect:
@@ -63,6 +63,16 @@ Play library content:
 ytm album play "Chet Baker Sings"
 ytm playlist play "Jazz"
 ```
+
+Foot pedal (Vidami Blue, or any HID keyboard via `--device`):
+```bash
+ytm listen                    # left=prev, middle=toggle, right=next
+ytm listen --learn            # press a pedal to print the chord it sends
+ytm listen --map "ctrl+[=prev,ctrl+k=toggle,ctrl+]=next"
+```
+The pedals send key chords, not media keys. `ytm listen` reads the raw HID
+reports and also remaps that device's keys to F13-F19 while it runs so the
+chords do not reach the frontmost app. Needs Input Monitoring for the terminal.
 
 Queue (YouTube Music's own queue):
 ```bash
@@ -89,9 +99,6 @@ ytm download status
   focus while it runs. The headless backend needs no focus.
 - `ytm seek` sets the player's `currentTime`: seconds (`90`), `m:ss`, `h:mm:ss`,
   relative (`+15`/`-15`) or percentages (`50%`). It works while paused too.
-- Volume works (`ytm volume 0-100`), but it is applied to the player's media
-  element, so it does not move YouTube's own volume slider; do not promise those
-  two are the same.
 - Playback controls act on the player bar of the signed-in player; they do not
   open the YouTube Music app/PWA.
 - `ytm browser stop` shuts the headless player down; `ytm pause` only stops the
@@ -106,6 +113,8 @@ ytm download status
 ## Workflow hints
 
 - "Play X" → `ytm play "X"`. If the user means an album, use `--album`.
+- "Open a player in the terminal" / "show a visualizer" → `ytm tui` (interactive;
+  only in a real terminal). Keys: space, n/p, ←/→, m, l, s, r, j/k, enter, q.
 - "Play my <album>" → prefer `ytm album play` (library, not catalog search).
 - "What's playing?" → `ytm now --json`.
 - "Download all missing albums" → `ytm download missing --dry-run` first, report

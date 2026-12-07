@@ -1,12 +1,13 @@
 {
   "name": "youtube-music-cli",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Control the YouTube Music client signed in to Chrome from the terminal: playback, library, playlists, search and offline downloads",
   "main": "index.js",
   "scripts": {
-    "test": "node --import tsx --test src/time.test.ts",
+    "test": "node --import tsx --test src/*.test.ts",
     "dev": "tsx src/cli.ts",
     "build": "tsc -p tsconfig.json",
+    "build:native": "swiftc -O native/hid-listen.swift -o native/hid-listen",
     "start": "node dist/cli.js"
   },
   "keywords": [

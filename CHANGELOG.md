@@ -1,5 +1,52 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `ytm tui`: a full-screen terminal player. Header with track, album and
+  progress; the player queue beside it; and a stage in the middle with a
+  spinning record, a spectrum driven by the real audio (a WebAudio analyser
+  injected into the page), drifting smoke and rising notes. Keys cover
+  play/pause, next/previous, seek, mute, like, shuffle, repeat, queue
+  navigation and jump-to-track. Colours downgrade from truecolor to 256/16, and
+  the layout collapses the queue on narrow terminals. It keeps the last track
+  and a status banner when the player stalls or signs out, reconnecting on its
+  own.
+
+### Removed
+
+- Volume control: the `ytm volume` command, the TUI `+`/`-` keys and the pedal's
+  `volume_up`/`volume_down` actions are gone, along with their client helpers.
+  The media-element volume never moved YouTube's own slider, so it tended to
+  disagree with what you heard. `ytm now` still reports the level read-only.
+
+## 1.6.0 — 2026-12-04
+
+### Added
+
+- `ytm listen`: foot-pedal support for the Vidami Blue (and any HID keyboard
+  matched by `--device`). The pedal sends key chords, not media keys, so
+  YouTube Music ignored it; `ytm listen` reads the raw HID reports and maps
+  chords to `toggle`/`next`/`prev`/`like`/`mute`/`volume`/`seek` actions.
+  `--learn` prints the chord each pedal sends, `--map` overrides the mapping.
+- While listening, the pedal's chords are remapped to `F13`–`F19` per device with
+  `hidutil`, so they no longer reach the frontmost app (Chrome opened its address
+  bar on `Ctrl+K`). The mapping is restored on exit.
+- `ytm browser login`: opens the private player profile in a visible window for a
+  one-time sign-in, so it keeps its own session instead of a copy of Chrome's.
+- `ytm doctor` reports the pedal helper and connected devices.
+
+### Fixed
+
+- The player no longer copies Chrome's cookies over a profile that already has a
+  session. Google rotates those cookies, so the copy goes stale; re-injecting it
+  logged a working player out and fell back to ad-supported YouTube.
+- Sign-in detection now requires a real session (`SESSION_INDEX`, no "Sign back
+  in" notice), so a dead session no longer looks ready.
+- A profile with no consent cookie landed on `consent.youtube.com` instead of
+  YouTube Music; a default `SOCS` cookie is injected with the import.
+
 ## 1.5.0 — 2026-12-04
 
 ### Added

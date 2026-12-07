@@ -17,11 +17,24 @@ import {
   HEADLESS_PORT,
   HEADLESS_PROFILE,
   headlessStatus,
+  loginHeadless,
   startHeadless,
   stopHeadless,
 } from './cdp.js';
 import { Client, type Backend } from './client.js';
+import {
+  DEFAULT_MAP,
+  DEFAULT_MAP_SHIFT,
+  findHelper,
+  applyRemap,
+  clearRemap,
+  listPedals,
+  parseMap,
+  watchPedal,
+  type PedalAction,
+} from './hid.js';
 import { parseSeek } from './time.js';
+import { runTui } from './tui/app.js';
 
 function backendFromArgv(): Backend {
   const argv = process.argv.slice(2);
@@ -36,7 +49,7 @@ const client = new Client(backendFromArgv());
 program
   .name('ytm')
   .description('Control the signed-in YouTube Music client from the terminal')
-  .version('1.5.0')
+  .version('1.6.0')
   .option('--json', 'machine-readable output')
   .option('--headless', 'drive a private headless Chrome (default)')
   .option('--tab', 'drive the YouTube Music tab in your running Chrome')
@@ -92,6 +105,20 @@ program
     try {
       if (opts.album) await playAlbumQuery(query);
       else await playSong(query);
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+program
+  .command('tui')
+  .description('full-screen player with a live audio visualizer')
+  .option('--fps <n>', 'frames per second', '12')
+  .option('--no-queue', 'hide the queue pane')
+  .action(async (opts: { fps: string; queue: boolean }) => {
+    try {
+      const fps = Number(opts.fps);
+      await runTui(client, { fps: Number.isFinite(fps) ? fps : 12, showQueue: opts.queue });
     } catch (e) {
       fail(e);
     }
@@ -199,25 +226,27 @@ program.command('unmute').description('unmute the player').action(async () => {
 });
 
 program
-  .command('volume [level]')
-  .description('get or set volume: 0-100, +10, -10, up, down')
-  .action(async (level?: string) => {
+  .command('rate [value]')
+  .description('get or set playback speed: 1.25, 125%, up, down, reset')
+  .action(async (value?: string) => {
     try {
-      const current = await client.volumeState();
-      if (level == null) {
-        out(current, `volume ${current.volume ?? '?'}%${current.muted ? ' (muted)' : ''}`);
+      const current = (await client.playbackRate()) ?? null;
+      if (value == null) {
+        out({ rate: current }, `speed ${current == null ? '?' : Math.round(current * 100) + '%'}`);
         return;
       }
-      const cur = current.volume ?? 100;
-      const token = level.trim().toLowerCase();
+      const token = value.trim().toLowerCase();
       let next: number;
-      if (token === 'up') next = cur + 10;
-      else if (token === 'down') next = cur - 10;
-      else if (/^[+-]\d+$/.test(token)) next = cur + Number(token);
-      else if (/^\d+$/.test(token)) next = Number(token);
-      else throw new Error(`Invalid volume "${level}": use 0-100, +N, -N, up or down`);
-      const res = await client.setVolume(next);
-      out(res, `volume ${res.volume}%${res.muted ? ' (muted)' : ''}`);
+      if (token === 'up') next = stepRate(current ?? 1, -1);
+      else if (token === 'down') next = stepRate(current ?? 1, 1);
+      else if (token === 'reset') next = 1;
+      else {
+        const n = Number(token.replace(/%$/, ''));
+        if (!Number.isFinite(n) || n <= 0) throw new Error(`Invalid rate "${value}": use 0.5, 125% or up/down`);
+        next = token.endsWith('%') || n > 4 ? n / 100 : n;
+      }
+      const rate = await client.setPlaybackRate(next);
+      out({ rate }, `speed ${rate == null ? '?' : Math.round(rate * 100) + '%'}`);
     } catch (e) {
       fail(e);
     }
@@ -270,6 +299,179 @@ program
       fail(e);
     }
   });
+
+/** The speeds the Vidami cycles through. */
+const SPEEDS = [1, 0.75, 0.5, 0.35, 0.2];
+
+/** Next speed in the Vidami order; dir 1 is slower, -1 is faster. */
+function stepRate(current: number, dir: 1 | -1): number {
+  const found = SPEEDS.findIndex((s) => Math.abs(s - current) < 0.02);
+  const from = found === -1 ? 0 : found;
+  return SPEEDS[(from + dir + SPEEDS.length) % SPEEDS.length];
+}
+
+// ---------------------------------------------------------------- pedal
+async function runPedalAction(action: PedalAction) {
+  switch (action) {
+    case 'toggle': await client.toggle(); break;
+    case 'play': await client.play(); break;
+    case 'pause': await client.pause(); break;
+    case 'next': await client.next(); break;
+    case 'prev': await client.previous(); break;
+    case 'like': await client.like(true); break;
+    case 'unlike': await client.like(false); break;
+    case 'mute': await client.mute(true); break;
+    case 'unmute': await client.mute(false); break;
+    case 'seek_forward':
+    case 'seek_back':
+    case 'seek_forward_far':
+    case 'seek_back_far': {
+      const step = { seek_forward: 5, seek_back: -5, seek_forward_far: 15, seek_back_far: -15 }[
+        action
+      ];
+      const np = await client.nowPlaying();
+      const raw = Math.max(0, (np.elapsed ?? 0) + step);
+      await client.seek(np.duration ? Math.min(raw, np.duration - 1) : raw);
+      break;
+    }
+    case 'restart':
+      await client.seek(0);
+      break;
+    case 'speed_down':
+    case 'speed_up':
+      await client.setPlaybackRate(stepRate((await client.playbackRate()) ?? 1, action === 'speed_down' ? 1 : -1));
+      break;
+    case 'speed_reset':
+      await client.setPlaybackRate(1);
+      break;
+    case 'play_normal':
+      // Holding Play/Pause on the pedal clears speed and loop settings.
+      await client.setPlaybackRate(1);
+      await client.play();
+      break;
+    case 'repeat_one':
+      await client.repeat('one');
+      break;
+    case 'repeat_off':
+      await client.repeat('off');
+      break;
+  }
+}
+
+program
+  .command('listen')
+  .description('drive playback from a Bluetooth foot pedal (e.g. Vidami Blue)')
+  .option('--device <name>', 'HID product name to match', 'Vidami')
+  .option('--preset <name>', 'pedal chord set: ctrl (default) or shift', 'ctrl')
+  .option('--map <pairs>', 'chord=action pairs, comma separated')
+  .option('--learn', 'print each pedal chord instead of acting on it')
+  .option('--no-remap', 'leave the pedal chords visible to other apps')
+  .action(
+    async (opts: {
+      device: string;
+      preset: string;
+      map?: string;
+      learn?: boolean;
+      remap: boolean;
+    }) => {
+      let map: Record<string, PedalAction>;
+      try {
+        const base = opts.preset === 'shift' ? DEFAULT_MAP_SHIFT : DEFAULT_MAP;
+        map = parseMap(opts.map ?? '', base);
+      } catch (e) {
+        return fail(e);
+      }
+      if (!findHelper()) {
+        return fail(
+          new Error(
+            'hid-listen helper is not built; run "npm run build:native" (needs the Xcode command line tools)',
+          ),
+        );
+      }
+
+      // Chords such as ctrl+p would reach the frontmost app too; remap this
+      // device's keys to unused function keys so only we react to them.
+      const remapped: string[] = [];
+      const remap = (product: string) => {
+        if (!opts.remap) return;
+        try {
+          const res = applyRemap(product, Object.keys(map));
+          if (!remapped.includes(product)) remapped.push(product);
+          if (res.skipped.length) log(`  no HID usage for ${res.skipped.join(', ')}`);
+        } catch (e) {
+          log(`remap failed for ${product}: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      };
+      const unremap = () => {
+        for (const product of remapped.splice(0)) {
+          try {
+            clearRemap(product);
+          } catch {
+            /* device may already be gone */
+          }
+        }
+      };
+      process.on('exit', unremap);
+      for (const device of await listPedals(opts.device)) remap(device);
+
+      // Palm the pedal repeatedly and the commands queue up in order.
+      let chain: Promise<unknown> = Promise.resolve();
+      const child = watchPedal({
+        device: opts.device,
+        onEvent: (event) => {
+          if (event.event === 'connect') {
+            remap(event.device);
+            return log(`connected: ${event.device}`);
+          }
+          if (event.event === 'disconnect') return log(`disconnected: ${event.device}`);
+          if (event.event !== 'press') return;
+          const action = map[event.chord];
+          if (opts.learn || !action) {
+            if (isJson()) console.log(JSON.stringify({ chord: event.chord, action: action ?? null }));
+            else
+              log(
+                `${event.chord}  ${
+                  action ? `→ ${action}` : `(unmapped — try --map "${event.chord}=toggle")`
+                }`,
+              );
+            return;
+          }
+          chain = chain.then(async () => {
+            try {
+              await runPedalAction(action);
+              if (isJson()) console.log(JSON.stringify({ chord: event.chord, action }));
+              else log(`${event.chord} → ${action}`);
+            } catch (e) {
+              console.error(`error: ${e instanceof Error ? e.message : String(e)}`);
+            }
+          });
+        },
+        onError: (message) => log(message),
+        onExit: (code) => {
+          if (code) fail(new Error(`hid-listen exited with code ${code}`));
+        },
+      });
+
+      const stop = async () => {
+        child.kill();
+        unremap();
+        await client.close();
+        process.exit(0);
+      };
+      process.on('SIGINT', stop);
+      process.on('SIGTERM', stop);
+
+      const chords = Object.entries(map)
+        .map(([chord, action]) => `${chord}=${action}`)
+        .join(', ');
+      log(`listening for "${opts.device}" — Ctrl+C to stop`);
+      log(`  map: ${chords}`);
+      log(
+        `  remap: ${opts.remap ? 'chords shared with other apps are sent to F13-F24' : 'off'}`,
+      );
+        log('  allow Input Monitoring for your terminal in System Settings > Privacy & Security');
+    },
+  );
 
 // ---------------------------------------------------------------- library
 program
@@ -505,6 +707,25 @@ browser
     }
   });
 browser
+  .command('login')
+  .description('open a window on the private player profile so you can sign in once')
+  .option('--timeout <minutes>', 'give up after N minutes', '10')
+  .action(async (opts: { timeout: string }) => {
+    try {
+      log('opening Chrome with the ytm profile…');
+      log('sign in at music.youtube.com; the window closes once you are signed in');
+      const res = await loginHeadless(Number(opts.timeout) * 60000);
+      out(
+        res,
+        res.signedIn
+          ? 'signed in — the private player keeps its own session from now on'
+          : 'gave up waiting; the window is still open, sign in and run this again',
+      );
+    } catch (e) {
+      fail(e);
+    }
+  });
+browser
   .command('stop')
   .description('quit the headless player')
   .action(async () => {
@@ -558,6 +779,10 @@ program
     } catch (e) {
       report.cookies = { error: e instanceof Error ? e.message : String(e) };
     }
+    const helper = findHelper();
+    report.pedal = helper
+      ? { helper, devices: await listPedals() }
+      : { helper: null, devices: [], hint: 'run "npm run build:native" for foot-pedal support' };
     try {
       report.account = await accountName();
       report.albums = (await libraryAlbums()).length;

@@ -37,8 +37,6 @@ they work without any browser.
   The headless backend does not need focus.
 - `ytm seek` sets the player's `currentTime`; it accepts seconds (`90`), `m:ss`,
   `h:mm:ss`, relative (`+15`, `-15`) and percentages (`50%`).
-- Volume is available (`ytm volume 0-100`, `up`, `down`, `+N`, `-N`), applied to
-  the player's media element rather than YouTube's own slider.
 - Exit code 1 plus a line starting with `error:` means failure.
 
 ## Quick reference
@@ -48,7 +46,6 @@ ytm play "Giant Steps"            # song
 ytm play --album "Kind Of Blue"   # album
 ytm pause | resume | toggle | next | prev | now
 ytm like | unlike | mute | unmute | shuffle on | repeat all
-ytm volume [0-100|+10|-10|up|down]
 ytm seek 1:30 | +15 | -15 | 50%
 
 ytm search "cool jazz" --kind albums --json
@@ -78,11 +75,19 @@ ytm doctor
 - "is <album> downloaded?" → `ytm album state "<album>"`.
 - "stop listening" → `ytm pause`; to shut the hidden browser down entirely use
   `ytm browser stop`.
+- "my foot pedal does nothing" (Vidami Blue) → `ytm listen --learn` to see the
+  chord a pedal sends, then `ytm listen` (or `--map`) to act on it. The pedal is
+  a HID keyboard, not a media remote; `native/hid-listen.swift` reads it.
+- "signed out", "not signed in", or ads on a Premium account → `ytm browser login`
+  and sign in in the window it opens. Never re-copy Chrome's cookies over a
+  profile that has its own session; that is what logs it out.
 
 ## Layout
 
 ```
-src/        CLI implementation (cdp.ts = headless backend, bridge.ts = tab backend)
+src/        CLI implementation (cdp.ts = headless backend, bridge.ts = tab backend,
+            hid.ts = foot pedal listener + hidutil remap)
+native/     hid-listen.swift, the HID reader built by `npm run build:native`
 scripts/    packaging (CLI .pkg with an embedded Node runtime)
 skills/     portable AI skill(s)
 README.md   user documentation

@@ -97,9 +97,9 @@ ytm play --album "Kind Of Blue" # play an album
 ytm pause | resume | toggle
 ytm next | prev
 ytm now
+ytm tui                        # full-screen player with a live audio visualizer
 ytm like | unlike
 ytm mute | unmute
-ytm volume [0-100|+10|-10|up|down]
 ytm shuffle [on|off]
 ytm repeat off|all|one
 ytm seek 1:30 | +15 | -15 | 50%
@@ -124,7 +124,11 @@ ytm download missing [--dry-run] [--limit N]
 ytm download status
 
 ytm browser start | stop | status   # headless player lifecycle
+ytm browser login              # sign the private profile in once
 ytm doctor
+
+ytm listen                    # foot pedal (Vidami Blue) → playback
+ytm listen --learn            # print the chord each pedal sends
 ```
 
 Add `--json` before or after the command for machine-readable output:
@@ -133,6 +137,74 @@ Add `--json` before or after the command for machine-readable output:
 ytm now --json
 ytm library albums --json
 ```
+
+## TUI
+
+`ytm tui` takes over the terminal with a full-screen player: the current track
+and progress across the top, the player queue down the right, and an animated
+stage in the middle — a spinning record, a spectrum fed by the real audio, and
+drifting smoke and notes. Colour follows `COLORTERM`/`TERM` (truecolor, 256 or
+16 colours; `NO_COLOR` disables it).
+
+```bash
+ytm tui                # 12 fps
+ytm tui --fps 20       # smoother
+ytm tui --no-queue     # single-pane layout
+```
+
+| Key | Action |
+| --- | --- |
+| `space` | play / pause |
+| `n` / `p` | next / previous track |
+| `←` / `→` | seek −5s / +5s |
+| `m` | mute / unmute |
+| `l` | like / unlike |
+| `s` / `r` | shuffle / cycle repeat |
+| `j` / `k` | move in the queue |
+| `enter` | play the selected queue item |
+| `q` | quit |
+
+The visualizer reads the page's `<video>` element through a WebAudio analyser
+injected into Chrome, so the spectrum is the actual mix rather than an
+animation. Nothing is logged or uploaded. When the audio element isn't reachable
+(casting to another device, or the tap is blocked) the stage falls back to a
+quiet idle: the record keeps turning, the spectrum sits flat. If the player is
+signed out or the connection stalls, the TUI stays up, keeps the last track on
+screen and shows a banner — it reconnects on its own.
+
+It needs a real terminal (`isatty`); use `--tab` or the default headless backend
+like any other command.
+
+## Foot pedal (Vidami Blue)
+
+The Vidami Blue is a Bluetooth HID keyboard, not a media remote: its pedals send
+key chords (`Ctrl+[` / `Ctrl+K` / `Ctrl+]` in one mode, `Ctrl+.` / `Ctrl+/` /
+`Ctrl+P` in another). YouTube Music ignores those, which is why the pedal appears
+unsupported.
+
+`ytm listen` reads the pedal's raw HID reports and maps each chord to a player
+action, so the pedal works with the headless player, with another app in front,
+and without any window open:
+
+```bash
+ytm listen                 # left=prev, middle=play/pause, right=next
+ytm listen --learn         # press a pedal; prints the chord it sends
+ytm listen --map "ctrl+[=prev,ctrl+k=toggle,ctrl+]=next"
+```
+
+Actions: `toggle`, `play`, `pause`, `next`, `prev`, `like`, `unlike`, `mute`,
+`unmute`, `seek_forward`, `seek_back`.
+
+While it runs, `ytm listen` also remaps that device's keys to `F13`–`F19` with
+`hidutil`, so chords like `Ctrl+K` never reach the frontmost app (in Chrome that
+would open the address bar) — it reads the original chord from the device and
+restores the mapping on exit. Match a different device with `--device <name>`;
+`--no-remap` leaves the chords visible to other apps.
+
+macOS requires **Input Monitoring** for the terminal (System Settings → Privacy &
+Security → Input Monitoring). The helper is built by `npm run build:native`
+(Xcode command line tools) and is included in the `.pkg`. `ytm doctor` reports the
+helper path and connected pedal.
 
 ## Notes
 
@@ -146,15 +218,19 @@ ytm library albums --json
   visible tab. The headless backend has no such constraint.
 - Playback is driven through the player bar buttons. `ytm seek` sets the media
   element's `currentTime` (accepting seconds, `m:ss`, `+15`/`-15`, or `50%`), so
-  it works whether the player is playing or paused. Volume is set the same way
-  (`ytm volume`), so it does not move YouTube's own volume slider. `ytm now
-  --json` also reports `volume`, `muted` and the album art URL (`thumbnail`).
+  it works whether the player is playing or paused. `ytm now --json` also reports
+  `volume` (the media element's level, read-only), `muted` and the album art URL
+  (`thumbnail`).
 - Session cookies are read from the Chrome profile (`YTM_CHROME_PROFILE` to
-  override). Sign in to <https://music.youtube.com> in Chrome once if the
-  headless player reports it is not signed in.
+  override) when the private profile is empty. Because Google rotates those
+  cookies, a copied session goes stale: if the player reports it is not signed in
+  (or you hear ads on a Premium account), run `ytm browser login` once and sign
+  in in the window it opens. From then on the profile keeps its own session, and
+  `ytm` stops overwriting it with Chrome's copy.
 - Downloads remain device/profile-specific; they do not sync to other devices.
 - Headless playback is the same ad-supported player, so a free account still
-  hears ads.
+  hears ads; a Premium account only stays ad-free while the private profile is
+  signed in.
 
 ## Layout
 

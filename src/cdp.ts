@@ -242,6 +242,16 @@ async function waitFor(cdp: Cdp, js: string, timeoutMs = 30000): Promise<boolean
   return false;
 }
 
+/**
+ * `ytcfg.LOGGED_IN` alone can stay true after a session dies ("signed out on a
+ * different tab"), which made the player look ready while it played the
+ * signed-out, ad-supported stream. Require the sign-back-in notice to be absent.
+ */
+const SIGNED_IN_JS =
+  "(Boolean(window.ytcfg&&ytcfg.get&&ytcfg.get('LOGGED_IN'))" +
+  " && ytcfg.get('SESSION_INDEX')!==undefined && ytcfg.get('SESSION_INDEX')!==''" +
+  " && !(document.body&&document.body.textContent||'').includes('Sign back in'))";
+
 async function injectCookies(cdp: Cdp): Promise<number> {
   const cookies = readChromeCookies();
   if (!cookies.length) {
@@ -259,6 +269,18 @@ async function injectCookies(cdp: Cdp): Promise<number> {
     ...(c.expires ? { expires: c.expires } : {}),
     ...(c.sameSite ? { sameSite: c.sameSite } : {}),
   }));
+  // Chrome keeps the consent marker on .google.com, which is not imported; a
+  // fresh profile without it lands on consent.youtube.com instead of the player.
+  if (!cookies.some((c) => c.name === 'SOCS' || c.name === 'CONSENT')) {
+    payload.push({
+      name: 'SOCS',
+      value: 'CAI',
+      domain: '.youtube.com',
+      path: '/',
+      secure: true,
+      httpOnly: true,
+    });
+  }
   await cdp.send('Network.setCookies', { cookies: payload });
   return payload.length;
 }
@@ -277,15 +299,21 @@ export async function connectPlayer(): Promise<Cdp> {
   await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined);
 
   const signedIn = async () =>
-    Boolean(
-      await cdp
-        .evaluate("Boolean(window.ytcfg&&ytcfg.get&&ytcfg.get('LOGGED_IN'))")
-        .catch(() => false),
-    );
+    Boolean(await cdp.evaluate(SIGNED_IN_JS).catch(() => false));
 
   const href =
     (await cdp.evaluate<string>('location.href').catch(() => '')) || '';
   const fresh = !href.includes('music.youtube.com');
+
+  // The profile may already hold its own session (from `ytm browser login`).
+  // Copying Chrome's cookies over it - what used to happen on every reconnect -
+  // replaces a working sign-in with a copy that Google has usually rotated
+  // away, and then the player silently falls back to ad-supported YouTube.
+  const hasProfileSession = async () =>
+    ((await cdp.send('Network.getCookies', { urls: [MUSIC_URL] })).cookies ?? []).some(
+      (c: { name: string }) =>
+        c.name === 'LOGIN_INFO' || c.name === 'SID' || c.name === '__Secure-1PSID',
+    );
 
   if (fresh) {
     // Cookies must be present before the first load: an anonymous first load
@@ -294,15 +322,8 @@ export async function connectPlayer(): Promise<Cdp> {
       source:
         "Object.defineProperty(Navigator.prototype,'webdriver',{get:()=>undefined});",
     });
-    await injectCookies(cdp);
+    if (!(await hasProfileSession())) await injectCookies(cdp);
     await cdp.send('Page.navigate', { url: MUSIC_URL });
-    await waitFor(cdp, "document.readyState==='complete'");
-  }
-
-  if (!(await signedIn())) {
-    // Reused browser whose session expired: refresh cookies and reload once.
-    await injectCookies(cdp);
-    await cdp.send('Page.reload', {});
     await waitFor(cdp, "document.readyState==='complete'");
   }
 
@@ -321,7 +342,8 @@ export async function connectPlayer(): Promise<Cdp> {
   }
   if (!(await signedIn())) {
     throw new Error(
-      'Headless player is not signed in. Sign in at https://music.youtube.com in Chrome, then retry.',
+      'The private player is not signed in. Run `ytm browser login` and sign in ' +
+        'in the window it opens, then retry.',
     );
   }
   await cdp.send('Page.bringToFront').catch(() => undefined);
@@ -399,11 +421,7 @@ export async function headlessStatus(): Promise<HeadlessStatus> {
     page = target?.url;
     if (target?.webSocketDebuggerUrl) {
       const cdp = await Cdp.connect(target.webSocketDebuggerUrl);
-      signedIn = Boolean(
-        await cdp
-          .evaluate("Boolean(window.ytcfg&&ytcfg.get&&ytcfg.get('LOGGED_IN'))")
-          .catch(() => false),
-      );
+      signedIn = Boolean(await cdp.evaluate(SIGNED_IN_JS).catch(() => false));
       cdp.close();
     }
   } catch {
@@ -427,8 +445,7 @@ export async function startHeadless(): Promise<HeadlessStatus> {
   return status;
 }
 
-export async function stopHeadless(): Promise<boolean> {
-  const info = await browserVersion();
+export async function stopHeadless(): Promise<boolean> {  const info = await browserVersion();
   if (!info?.webSocketDebuggerUrl) return false;
   const browser = await Cdp.connect(info.webSocketDebuggerUrl);
   try {
@@ -443,4 +460,62 @@ export async function stopHeadless(): Promise<boolean> {
     await sleep(200);
   }
   return false;
+}
+
+/**
+ * Open the private profile in a visible Chrome window so it can be signed in
+ * once. Copied Chrome cookies go stale whenever Google rotates them (and then
+ * the player falls back to signed-out, ad-supported YouTube); a session that
+ * lives in the profile itself keeps working.
+ */
+export async function loginHeadless(timeoutMs = 600000): Promise<{ signedIn: boolean }> {
+  await stopHeadless();
+  mkdirSync(HEADLESS_PROFILE, { recursive: true });
+  const logPath = join(HEADLESS_PROFILE, 'chrome.log');
+  const log = openSync(logPath, 'a');
+  const child = spawn(
+    CHROME,
+    [
+      `--remote-debugging-port=${HEADLESS_PORT}`,
+      `--user-data-dir=${HEADLESS_PROFILE}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--no-service-autorun',
+      '--disable-blink-features=AutomationControlled',
+      '--lang=en-US',
+      '--window-size=1280,900',
+      MUSIC_URL,
+    ],
+    { detached: true, stdio: ['ignore', 'ignore', log] },
+  );
+  child.unref();
+  closeSync(log);
+
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline && !(await browserVersion())) await sleep(200);
+  if (!(await browserVersion())) throw new Error(`Chrome did not start. See ${logPath}`);
+
+  const target = await pickTarget();
+  const cdp = await Cdp.connect(target.ws);
+  try {
+    await cdp.send('Page.enable');
+    const until = Date.now() + timeoutMs;
+    while (Date.now() < until) {
+      const ok =
+        (await cdp.evaluate(SIGNED_IN_JS).catch(() => false)) &&
+        (await cdp
+          .evaluate(
+            "Boolean([...document.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')==='Open avatar menu'))",
+          )
+          .catch(() => false));
+      if (ok) {
+        await cdp.send('Browser.close', {}, 5000).catch(() => undefined);
+        return { signedIn: true };
+      }
+      await sleep(1500);
+    }
+    return { signedIn: false };
+  } finally {
+    cdp.close();
+  }
 }
