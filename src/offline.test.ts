@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { decodePlaylistKey, parseEntityKeys, parseMediaKeys, reportJson } from './offline.js';
+import { buildIndex, decodePlaylistKey, normTitle, parseEntityKeys, parseMediaKeys, reportJson } from './offline.js';
 
 test('playlist IDs are recovered from entity keys', () => {
   assert.equal(
@@ -41,4 +41,29 @@ test('structured report keeps a stable shape with null metadata', () => {
     tracks: [{ id: 'vid123', title: 'A Tune', artist: 'An Artist' }],
     databases: ['yt-player-local-media:X||'],
   });
+});
+
+test('offline index keeps track and album ids and normalises album titles', () => {
+  const idx = buildIndex({
+    albums: [
+      { id: 'OLAK5uy_a', title: 'Chet Baker Sings', artist: 'Chet Baker' },
+      { id: 'PL123' },
+    ],
+    tracks: [{ id: 'v1' }, { id: null }, { id: 'v2' }],
+    counts: { albums: 2, tracks: 3 },
+    named: true,
+    source: 'player',
+    databases: [],
+  });
+  assert.deepEqual([...idx.tracks], ['v1', 'v2']);
+  assert.deepEqual([...idx.albums], ['OLAK5uy_a', 'PL123']);
+  assert.deepEqual([...idx.albumTitles], ['chet baker sings']);
+  assert.equal(idx.named, true);
+  assert.equal(idx.source, 'player');
+  assert.deepEqual(idx.counts, { albums: 2, tracks: 3 });
+});
+
+test('album titles compare without case or punctuation', () => {
+  assert.equal(normTitle('  Chet Baker Sings! '), 'chet baker sings');
+  assert.equal(normTitle('Sgt. Pepper’s'), 'sgt pepper s');
 });

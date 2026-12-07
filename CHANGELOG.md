@@ -4,6 +4,24 @@
 
 ### Added
 
+- `ytm stop`: stops playback and rewinds to the start of the track, for when
+  pausing is not enough but shutting the player down (`ytm browser stop`) is too
+  much. `ytm pause` and `ytm resume` now verify the player bar actually changed
+  state and report a JSON error instead of claiming success when the click did
+  not take.
+
+- `--offline` (or `YTM_OFFLINE=1`) restricts the CLI to downloaded songs: a
+  track plays only when its video id is in the local media store and an
+  album/playlist only when its playlist id is stored. `play`, `album play`,
+  `playlist play` and `queue add` exit 1 with a JSON error otherwise, and
+  `search`, `library albums`, `album tracks`, `playlist list` and
+  `playlist tracks` filter down to downloaded entries. The index is always the
+  store of the player being driven, so a headless player and Chrome (`--tab`)
+  cannot borrow each other's downloads; when it is empty the error names the
+  profile that does have them. Without `--offline`, `play` now also downloads
+  the track it is about to play (`album play` the album) and reports the menu
+  action in `"download"`.
+
 - Every command now prints structured JSON by default instead of a one-line
   summary; pass the global `--text` flag for the old human-readable output.
   `--json` still works and is a no-op. Command errors are JSON too: exit code 1
@@ -46,6 +64,14 @@
   `mute`/`unmute` actions are gone, along with their client helpers. They never
   moved YouTube's own controls, so they tended to disagree with what you heard.
   `ytm now` still reports the level and muted state read-only.
+
+### Fixed
+
+- `ytm downloads --source player` fails when the player is not usable instead of
+  silently reading the Chrome profile, so a forced source means what it says.
+- Downloads-view titles annotate the stored ids instead of replacing them: a
+  view that did not load can no longer turn unrelated rows into "downloaded"
+  items (or drop ones that are stored).
 
 ## 1.6.0 — 2026-12-04
 

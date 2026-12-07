@@ -34,6 +34,7 @@ ytm play --album "Kind Of Blue"   # play an album
 ytm pause
 ytm resume
 ytm toggle
+ytm stop                  # pause and rewind to the start
 ytm next
 ytm prev
 ytm now
@@ -96,6 +97,21 @@ ytm downloads --source player|chrome-profile|auto
 ytm downloads --profile <chrome-profile-dir>
 ```
 
+Offline mode (only what is downloaded on this device):
+```bash
+ytm --offline play "Pink Moon"       # error unless that track is stored
+ytm --offline search "nick drake"    # results filtered to downloads
+ytm --offline library albums
+ytm --offline album tracks "Pink Moon"
+ytm --offline playlist list
+YTM_OFFLINE=1 ytm now                # env var instead of the flag
+```
+Online `play` (no `--offline`) also downloads the track it is about to play; the
+JSON says what the menu did (`downloaded`, `already_downloaded`, `menu_failed`).
+Offline mode reads the store of the player being driven, so a headless player
+and Chrome (`--tab`) have separate downloads; if the active one is empty the
+command fails and names the profile that does have them.
+
 ## Notes
 
 - `--text` can go before or after the command.
@@ -107,8 +123,9 @@ ytm downloads --profile <chrome-profile-dir>
   relative (`+15`/`-15`) or percentages (`50%`). It works while paused too.
 - Playback controls act on the player bar of the signed-in player; they do not
   open the YouTube Music app/PWA.
-- `ytm browser stop` shuts the headless player down; `ytm pause` only stops the
-  music. The headless player keeps running between commands on purpose.
+- `ytm browser stop` shuts the headless player down; `ytm stop` stops the music
+  and rewinds, `ytm pause` stops it where it is. The headless player keeps
+  running between commands on purpose.
 - `queue add` appends a song to the player's queue and `queue list` reads it;
   there is no album-level queue command and no play-next.
 - `album state` returns `downloaded` / `not_downloaded`; downloads are
@@ -131,5 +148,8 @@ ytm downloads --profile <chrome-profile-dir>
   Chrome profile directly (no AppleScript/sign-in needed). `--ids` returns
   stored IDs; titles need the player or `--tab`.
 - For a specific album's download state, use `ytm album state`.
+- "Play offline" / "only my downloads" → add `--offline` (or `YTM_OFFLINE=1`);
+  it filters search and library reads and refuses anything not downloaded. Do
+  not add it unless asked: a plain `ytm play` downloads the track it plays.
 
 Full docs: `~/code/private/youtube-music-cli/README.md`.

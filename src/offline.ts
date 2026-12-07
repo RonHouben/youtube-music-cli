@@ -351,10 +351,27 @@ const TRACK_ITEMS = `(()=>{
       const m=(a.getAttribute('href')||'').match(/[?&]v=([A-Za-z0-9_-]+)/);
       if (m) id=m[1];
     }
-    out.push({id, title:lines[0], artist:lines[1]});
+    out.push({ id, title: lines[0], artist: (lines[1] ?? '').split('•').pop()?.trim() });
   }
   return out;
 })()`;
+
+/** Merge names from a downloads view onto the stored ids; never adds or drops rows. */
+export function annotate(
+  stored: NamedItem[],
+  rows: NamedItem[],
+): { items: NamedItem[]; matched: number } {
+  const byId = new Map<string, NamedItem>();
+  for (const row of rows) if (row.id) byId.set(row.id, row);
+  let matched = 0;
+  const items = stored.map((it) => {
+    const hit = it.id ? byId.get(it.id) : undefined;
+    if (!hit) return it;
+    matched++;
+    return { ...it, title: hit.title ?? it.title, artist: hit.artist ?? it.artist };
+  });
+  return { items, matched };
+}
 
 async function readView(client: Client, browseId: string, itemsJs: string): Promise<NamedItem[]> {
   const ok = await client.spa({ browseEndpoint: { browseId } }, READY, 15000).catch(() => false);
@@ -410,7 +427,15 @@ export async function listOffline(
       }
     }
   }
-  if (!found || (mode === 'auto' && isEmpty(found))) {
+  if (mode === 'player' && !found) {
+    // Forcing the player must never silently read someone else's store: the
+    // offline gate needs the player that actually holds the files.
+    if (playerError) throw playerError;
+    throw new Error(
+      'the player is not usable (not running or not signed in); start it with "ytm browser start" or use --tab',
+    );
+  }
+  if (mode !== 'player' && (!found || isEmpty(found))) {
     try {
       found = await readChromeOffline(opts.profile);
       source = 'chrome-profile';
@@ -420,6 +445,8 @@ export async function listOffline(
     }
   }
 
+  if (!found) throw new Error('no offline storage to read');
+
   let { albums, tracks } = build(found);
   if (!wantAlbums) albums = [];
   if (!wantTracks) tracks = [];
@@ -427,19 +454,20 @@ export async function listOffline(
 
   if (source === 'player' && opts.names !== false) {
     try {
+      // The views only *name* what is stored: rows are merged by id, never
+      // substituted, so a view that did not load cannot invent an item (or
+      // silently drop one) when the page still shows something else.
       if (wantAlbums) {
         const ui = await readView(client, 'FEmusic_offline_releases', ALBUM_ITEMS);
-        if (ui.length) {
-          albums = ui;
-          named = true;
-        }
+        const res = annotate(albums, ui);
+        albums = res.items;
+        named = named || res.matched > 0;
       }
       if (wantTracks) {
         const ui = await readView(client, 'FEmusic_offline_songs', TRACK_ITEMS);
-        if (ui.length) {
-          tracks = ui;
-          named = true;
-        }
+        const res = annotate(tracks, ui);
+        tracks = res.items;
+        named = named || res.matched > 0;
       }
     } catch {
       /* fall back to the stored IDs */
@@ -470,4 +498,95 @@ export function reportJson(report: OfflineReport): Record<string, unknown> {
     tracks: report.tracks.map(item),
     databases: report.databases,
   };
+}
+
+// ------------------------------------------------------------ offline gate
+
+/** Normalised album title, for matching stored albums that have no playlist id. */
+export function normTitle(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+export interface OfflineIndex {
+  /** Downloaded track ids (video ids). */
+  tracks: Set<string>;
+  /** Downloaded album/playlist ids (OLAK5uy_…, PL…). */
+  albums: Set<string>;
+  /** Normalised titles of downloaded albums, when the player can name them. */
+  albumTitles: Set<string>;
+  named: boolean;
+  source: OfflineSource;
+  counts: { albums: number; tracks: number };
+}
+
+export function buildIndex(report: OfflineReport): OfflineIndex {
+  const ids = (items: NamedItem[]) =>
+    items.map((it) => it.id).filter((id): id is string => Boolean(id));
+  return {
+    tracks: new Set(ids(report.tracks)),
+    albums: new Set(ids(report.albums)),
+    albumTitles: new Set(
+      report.albums.map((it) => it.title).filter((t): t is string => Boolean(t)).map(normTitle),
+    ),
+    named: report.named,
+    source: report.source,
+    counts: { ...report.counts },
+  };
+}
+
+/** Downloads that exist elsewhere than the player being driven (for hints). */
+async function elsewhere(tab: boolean): Promise<string> {
+  try {
+    const found = await readChromeOffline();
+    const tracks = parseMediaKeys(found.mediaKeys ?? []).length;
+    const albums = parseEntityKeys(found.entityKeys ?? []).length;
+    if (!tracks && !albums) return '';
+    const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+    const how = tab
+      ? 'turn on "View → Developer → Allow JavaScript from Apple Events" in Chrome'
+      : 'run with --tab';
+    return ` Your Chrome profile holds ${plural(tracks, 'downloaded track')} and ${plural(
+      albums,
+      'album',
+    )}; ${how} to play those.`;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * The offline gate: the downloads of the player we are driving, or a clear
+ * error. Reads only ids unless `names` is set (album titles cost two view loads).
+ */
+export async function loadOfflineIndex(
+  client: Client,
+  opts: { names?: boolean } = {},
+): Promise<OfflineIndex> {
+  let report: OfflineReport;
+  try {
+    report = await listOffline(client, {
+      names: opts.names === true,
+      albums: true,
+      tracks: true,
+      source: 'player',
+    });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    const hint = /Apple Events/.test(msg) ? '' : await elsewhere(client.backend === 'tab');
+    throw new Error(`${msg.replace(/\.$/, '')}.${hint}`);
+  }
+  if (!report.counts.albums && !report.counts.tracks) {
+    const hint = await elsewhere(client.backend === 'tab');
+    throw new Error(
+      `no downloads in the player being driven.${hint || ' Download something first.'}`,
+    );
+  }
+  const index = buildIndex(report);
+  if (!index.tracks.size && !index.albums.size) {
+    throw new Error('could not read any downloaded ids from the player storage');
+  }
+  return index;
 }

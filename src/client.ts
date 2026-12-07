@@ -628,7 +628,9 @@ end tell`;
     );
     const playing = Boolean(
       await this.tab.js<boolean>(
-        "(()=>{const b=Array.from(document.querySelectorAll('ytmusic-player-bar button'))" +
+        "(()=>{const v=document.querySelector('video');" +
+          "if(v) return !v.paused && !v.ended;" +
+          "const b=Array.from(document.querySelectorAll('ytmusic-player-bar button'))" +
           ".find(x=>x.getAttribute('aria-label')==='Pause'); return !!b;})()",
       ),
     );
@@ -679,27 +681,24 @@ end tell`;
   }
 
   /**
-   * Adds one row on the current page to the player's own queue, by opening that
-   * row's menu and clicking "Add to queue". Selects by index when given,
-   * otherwise by best title/artist match.
+   * Opens the action menu of the best-matching row on the current page.
+   * Shared by "Add to queue" and "Download" so both pick the same row.
    */
-  async queueAddRow(
+  private async openRowMenu(
     rowSelector: string,
     match: { title?: string; artist?: string } = {},
-  ): Promise<{ added: boolean; row: string | null }> {
-    const before = await this.queueSize();
+  ): Promise<{ ok: boolean; text?: string }> {
+    // Dismiss any menu left over from an earlier action, otherwise clicking
+    // the row button toggles a stale popup closed.
+    await this.tab.js(
+      `(()=>{const a=document.querySelector('ytmusic-app');` +
+        `if(a)a.dispatchEvent(new CustomEvent('yt-close-popup-action',{bubbles:true,composed:true}));` +
+        `document.body.click();return true;})()`,
+    );
+    await sleep(200);
 
-    for (let attempt = 0; attempt < 2; attempt++) {
-      // Dismiss any menu left over from an earlier action, otherwise clicking
-      // the row button toggles a stale popup closed.
-      await this.tab.js(
-        `(()=>{const a=document.querySelector('ytmusic-app');` +
-          `if(a)a.dispatchEvent(new CustomEvent('yt-close-popup-action',{bubbles:true,composed:true}));` +
-          `document.body.click();return true;})()`,
-      );
-      await sleep(200);
-
-      const opened = await this.tab.js<{ ok: boolean; text?: string }>(
+    return (
+      (await this.tab.js<{ ok: boolean; text?: string }>(
         `(()=>{
           const norm=(s)=>(s||'').toLowerCase().replace(/\\s+/g,' ').trim();
           const rows=[...document.querySelectorAll(${JSON.stringify(rowSelector)})];
@@ -724,8 +723,66 @@ end tell`;
           btn.click();
           return {ok:true,text:(row.innerText||'').replace(/\\n/g,' | ').slice(0,110)};
         })()`,
-      );
-      if (!opened?.ok) continue;
+      )) ?? { ok: false }
+    );
+  }
+
+  /**
+   * Downloads one row on the current page by choosing "Download" from its menu.
+   * A row whose file is already stored offers "Remove download" instead, so
+   * this never un-downloads anything.
+   */
+  async downloadRow(
+    rowSelector: string,
+    match: { title?: string; artist?: string } = {},
+  ): Promise<{ ok: boolean; action: 'downloaded' | 'already_downloaded' | 'menu_failed' }> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (!(await this.openRowMenu(rowSelector, match)).ok) continue;
+
+      for (let i = 0; i < 20; i++) {
+        await sleep(120);
+        const res = await this.tab.js<{ state: string }>(
+          `(()=>{
+            const popups=[...document.querySelectorAll('ytmusic-menu-popup-renderer')];
+            if(!popups.length) return {state:'waiting'};
+            const visible=popups.filter((p)=>p.getBoundingClientRect().width>0);
+            const popup=visible[visible.length-1]||popups[popups.length-1];
+            const item=popup.querySelector('ytmusic-menu-service-item-download-renderer');
+            if(!item) return {state:'no_item'};
+            const text=(item.innerText||'').trim().toLowerCase();
+            if(!text) return {state:'waiting'};
+            if(text.includes('remove')||text.includes('delete')) return {state:'already_downloaded'};
+            const clickable=item.querySelector('tp-yt-paper-item')||item;
+            clickable.click();
+            return {state:'downloaded'};
+          })()`,
+        );
+        const state = res?.state;
+        if (state === 'downloaded' || state === 'already_downloaded') {
+          await this.closeMenu();
+          return { ok: true, action: state };
+        }
+        if (state === 'no_item') break;
+      }
+      await this.closeMenu();
+    }
+    return { ok: false, action: 'menu_failed' };
+  }
+
+  /**
+   * Adds one row on the current page to the player's own queue, by opening that
+   * row's menu and clicking "Add to queue". Selects by index when given,
+   * otherwise by best title/artist match.
+   */
+  async queueAddRow(
+    rowSelector: string,
+    match: { title?: string; artist?: string } = {},
+  ): Promise<{ added: boolean; row: string | null }> {
+    const before = await this.queueSize();
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const opened = await this.openRowMenu(rowSelector, match);
+      if (!opened.ok) continue;
 
       for (let i = 0; i < 20; i++) {
         await sleep(120);

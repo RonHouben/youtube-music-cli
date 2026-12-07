@@ -11,6 +11,8 @@ import {
   playlistTracks,
   searchAlbums,
   searchSongs,
+  type AlbumRef,
+  type SongRef,
 } from './api.js';
 import { readChromeCookies } from './chrome-cookies.js';
 import {
@@ -34,7 +36,7 @@ import {
   type PedalAction,
 } from './hid.js';
 import { parseSeek } from './time.js';
-import { listOffline, reportJson } from './offline.js';
+import { listOffline, loadOfflineIndex, normTitle, reportJson, type OfflineIndex } from './offline.js';
 import { runTui } from './tui/app.js';
 
 function backendFromArgv(): Backend {
@@ -53,6 +55,7 @@ program
   .version('1.6.0')
   .option('--json', 'JSON output (the default)')
   .option('--text', 'human-readable output instead of JSON')
+  .option('--offline', 'only use downloaded songs; play and queue fail, reads filter (also YTM_OFFLINE=1)')
   .option('--headless', 'drive a private headless Chrome (default)')
   .option('--tab', 'drive the YouTube Music tab in your running Chrome')
   .showHelpAfterError();
@@ -72,12 +75,92 @@ const fail = (e: unknown): never => {
 const clock = (seconds: number) =>
   `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 
+// ---------------------------------------------------------------- offline
+const offlineMode = () =>
+  Boolean(program.opts().offline) || /^(1|true|yes|on)$/i.test(process.env.YTM_OFFLINE ?? '');
+
+let indexPromise: Promise<OfflineIndex> | null = null;
+/** The downloads of the player being driven; throws with a hint when empty. */
+function offlineIndex(names = false): Promise<OfflineIndex> {
+  indexPromise ??= loadOfflineIndex(client, { names });
+  return indexPromise;
+}
+
+const notDownloaded = (what: string) =>
+  new Error(`${what} is not downloaded; offline mode only uses downloaded songs (drop --offline to play it online)`);
+
+/** Did any downloaded album carry this title? Cheap stand-in for a playlist id. */
+function titleMatches(idx: OfflineIndex, title: string): boolean {
+  const key = normTitle(title);
+  return Boolean(key) && idx.albumTitles.has(key);
+}
+
+async function albumIsDownloaded(a: AlbumRef, idx: OfflineIndex): Promise<boolean> {
+  const pid = await albumPlaylistId(a.browseId).catch(() => undefined);
+  return Boolean(pid && idx.albums.has(pid));
+}
+
+/** Filter library/search albums down to the downloaded ones, with limited fan-out. */
+async function downloadedAlbums(albums: AlbumRef[], idx: OfflineIndex): Promise<AlbumRef[]> {
+  // When the player can name its downloads, titles are free; resolving every
+  // album's playlist id would cost one API call per album.
+  if (idx.named) return albums.filter((a) => titleMatches(idx, a.title));
+  const keep: boolean[] = new Array(albums.length).fill(false);
+  let next = 0;
+  const worker = async () => {
+    while (next < albums.length) {
+      const i = next++;
+      keep[i] = await albumIsDownloaded(albums[i], idx);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(8, albums.length) }, worker));
+  return albums.filter((_, i) => keep[i]);
+}
+
+/** Best downloaded match for a query, searched in order. */
+function downloadedSong(songs: SongRef[], idx: OfflineIndex): SongRef | undefined {
+  return songs.find((s) => idx.tracks.has(s.videoId));
+}
+
+/**
+ * Online: keep a copy of what is about to play. A song's row menu shows
+ * "Remove download" when the file is already stored, so this is a no-op there.
+ */
+async function downloadSong(song: SongRef): Promise<string> {
+  try {
+    if (!(await client.searchPage(`${song.title} ${song.artist}`))) return 'search_failed';
+    const res = await client.downloadRow('ytmusic-responsive-list-item-renderer', {
+      title: song.title,
+      artist: song.artist,
+    });
+    return res.ok ? res.action : 'menu_failed';
+  } catch (e) {
+    return `error: ${e instanceof Error ? e.message : String(e)}`;
+  }
+}
+
+async function downloadAlbum(a: AlbumRef): Promise<string> {
+  try {
+    const res = await client.setAlbumDownload(a.title, true);
+    return res.action;
+  } catch (e) {
+    return `error: ${e instanceof Error ? e.message : String(e)}`;
+  }
+}
+
 async function playSong(query: string) {
   const songs = await searchSongs(query, 5);
   if (!songs.length) throw new Error(`No songs found for "${query}"`);
+  if (offlineMode()) {
+    const pick = downloadedSong(songs, await offlineIndex());
+    if (!pick) throw notDownloaded(`"${query}"`);
+    const state = await client.playVideo(pick.videoId);
+    return out({ played: pick, state, offline: true }, `▶ ${pick.title} — ${pick.artist} (offline)`);
+  }
   const pick = songs[0];
+  const download = await downloadSong(pick);
   const state = await client.playVideo(pick.videoId);
-  out({ played: pick, state }, `▶ ${pick.title} — ${pick.artist}`);
+  out({ played: pick, state, download }, `▶ ${pick.title} — ${pick.artist}`);
 }
 
 async function playAlbumQuery(query: string) {
@@ -85,16 +168,26 @@ async function playAlbumQuery(query: string) {
   if (lib) {
     const pid = await albumPlaylistId(lib.browseId);
     if (!pid) throw new Error(`No playlist id for album "${lib.title}"`);
-    const state = await client.playPlaylist(pid);
-    return out({ album: lib, state }, `▶ Album: ${lib.title} — ${lib.artist}`);
+    return await playAlbum(lib, pid);
   }
   const albums = await searchAlbums(query, 5);
   if (!albums.length) throw new Error(`No albums found for "${query}"`);
   const pick = albums[0];
   const pid = await albumPlaylistId(pick.browseId);
   if (!pid) throw new Error(`No playlist id for album "${pick.title}"`);
-  const state = await client.playPlaylist(pid);
-  out({ album: pick, state }, `▶ Album: ${pick.title} — ${pick.artist}`);
+  await playAlbum(pick, pid);
+}
+
+async function playAlbum(a: AlbumRef, playlistId: string) {
+  if (offlineMode()) {
+    const idx = await offlineIndex(true);
+    if (!idx.albums.has(playlistId)) throw notDownloaded(`Album "${a.title}"`);
+    const state = await client.playPlaylist(playlistId);
+    return out({ album: a, state, offline: true }, `▶ Album: ${a.title} — ${a.artist} (offline)`);
+  }
+  const download = await downloadAlbum(a);
+  const state = await client.playPlaylist(playlistId);
+  out({ album: a, state, download }, `▶ Album: ${a.title} — ${a.artist}`);
 }
 
 // ---------------------------------------------------------------- playback
@@ -127,8 +220,10 @@ program
 
 program.command('pause').description('pause playback').action(async () => {
   try {
-    await client.pause();
+    const before = await client.nowPlaying();
+    if (before.playing) await client.pause();
     const np = await client.nowPlaying();
+    if (before.playing && np.playing) throw new Error('the player did not pause');
     out(np, `⏸ ${np.title ?? 'nothing playing'}`);
   } catch (e) {
     fail(e);
@@ -137,13 +232,34 @@ program.command('pause').description('pause playback').action(async () => {
 
 program.command('resume').description('resume playback').action(async () => {
   try {
-    await client.play();
+    const before = await client.nowPlaying();
+    if (!before.playing) await client.play();
     const np = await client.nowPlaying();
+    if (before.title && !before.playing && !np.playing) {
+      throw new Error('the player did not start; open the player (ytm browser status) and try again');
+    }
     out(np, `▶ ${np.title ?? 'nothing playing'}`);
   } catch (e) {
     fail(e);
   }
 });
+
+program
+  .command('stop')
+  .description('stop playback and return to the start of the track')
+  .action(async () => {
+    try {
+      await client.pause();
+      const seek = await client.seek(0).catch(() => null);
+      const np = await client.nowPlaying();
+      out(
+        { stopped: true, position: seek?.position ?? 0, ...np },
+        `⏹ ${np.title ?? 'nothing playing'}${np.title ? ' — stopped' : ''}`,
+      );
+    } catch (e) {
+      fail(e);
+    }
+  });
 
 program.command('toggle').description('toggle play/pause').action(async () => {
   try {
@@ -464,10 +580,15 @@ program
     try {
       const limit = Number(opts.limit);
       if (opts.kind === 'albums') {
-        const albums = await searchAlbums(query, limit);
+        let albums = await searchAlbums(query, limit);
+        if (offlineMode()) albums = await downloadedAlbums(albums, await offlineIndex(true));
         out(albums, albums.map((a) => `${a.title} — ${a.artist ?? ''}`).join('\n'));
       } else {
-        const songs = await searchSongs(query, limit);
+        let songs = await searchSongs(query, limit);
+        if (offlineMode()) {
+          const idx = await offlineIndex();
+          songs = songs.filter((s) => idx.tracks.has(s.videoId));
+        }
         out(songs, songs.map((s) => `${s.title} — ${s.artist}`).join('\n'));
       }
     } catch (e) {
@@ -481,7 +602,8 @@ library
   .description('list library albums')
   .action(async () => {
     try {
-      const albums = await libraryAlbums();
+      let albums = await libraryAlbums();
+      if (offlineMode()) albums = await downloadedAlbums(albums, await offlineIndex(true));
       out(albums, albums.map((a) => `${a.title} — ${a.artist}${a.year ? ` (${a.year})` : ''}`).join('\n'));
     } catch (e) {
       fail(e);
@@ -506,7 +628,13 @@ album
     try {
       const a = await findLibraryAlbum(name);
       if (!a) throw new Error(`Album not in library: ${name}`);
-      const tracks = await albumTracks(a.browseId);
+      let tracks = await albumTracks(a.browseId);
+      if (offlineMode()) {
+        const idx = await offlineIndex();
+        const pid = await albumPlaylistId(a.browseId);
+        if (!pid || !idx.albums.has(pid)) throw notDownloaded(`Album "${a.title}"`);
+        tracks = tracks.filter((t) => idx.tracks.has(t.videoId));
+      }
       out({ album: a, tracks }, tracks.map((t) => `${t.title} — ${t.artist}`).join('\n'));
     } catch (e) {
       fail(e);
@@ -552,7 +680,11 @@ playlist
   .description('list library playlists')
   .action(async () => {
     try {
-      const pls = await libraryPlaylists();
+      let pls = await libraryPlaylists();
+      if (offlineMode()) {
+        const idx = await offlineIndex(true);
+        pls = pls.filter((p) => idx.albums.has(p.playlistId) || titleMatches(idx, p.title));
+      }
       out(pls, pls.map((p) => `${p.title} (${p.playlistId})`).join('\n'));
     } catch (e) {
       fail(e);
@@ -565,6 +697,10 @@ playlist
     try {
       const p = await findPlaylist(name);
       if (!p) throw new Error(`Playlist not found: ${name}`);
+      if (offlineMode()) {
+        const idx = await offlineIndex(true);
+        if (!idx.albums.has(p.playlistId)) throw notDownloaded(`Playlist "${p.title}"`);
+      }
       const state = await client.playPlaylist(p.playlistId);
       out({ playlist: p, state }, `▶ Playlist: ${p.title}`);
     } catch (e) {
@@ -578,7 +714,12 @@ playlist
     try {
       const p = await findPlaylist(name);
       if (!p) throw new Error(`Playlist not found: ${name}`);
-      const tracks = await playlistTracks(p.playlistId);
+      let tracks = await playlistTracks(p.playlistId);
+      if (offlineMode()) {
+        const idx = await offlineIndex();
+        if (!idx.albums.has(p.playlistId)) throw notDownloaded(`Playlist "${p.title}"`);
+        tracks = tracks.filter((t) => idx.tracks.has(t.videoId));
+      }
       out({ playlist: p, tracks }, tracks.map((t) => `${t.title} — ${t.artist}`).join('\n'));
     } catch (e) {
       fail(e);
@@ -617,7 +758,10 @@ queue
     try {
       const songs = await searchSongs(query, 5);
       if (!songs.length) throw new Error(`No songs found for "${query}"`);
-      const pick = songs[0];
+      const pick = offlineMode()
+        ? downloadedSong(songs, await offlineIndex())
+        : songs[0];
+      if (!pick) throw notDownloaded(`"${query}"`);
       await client.searchPage(`${pick.title} ${pick.artist}`);
       const res = await client.queueAddRow('ytmusic-responsive-list-item-renderer', {
         title: pick.title,

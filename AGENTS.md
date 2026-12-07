@@ -44,9 +44,10 @@ they work without any browser.
 ## Quick reference
 
 ```bash
-ytm play "Giant Steps"            # song
+ytm play "Giant Steps"            # song (also downloads it)
 ytm play --album "Kind Of Blue"   # album
-ytm pause | resume | toggle | next | prev | now
+ytm --offline play "Pink Moon"    # only downloaded songs
+ytm pause | resume | toggle | stop | next | prev | now
 ytm like | unlike | shuffle on | repeat all
 ytm rate [100|75%|up|down]        # playback speed
 ytm seek 1:30 | +15 | -15 | 50%
@@ -78,7 +79,12 @@ ytm doctor
 - "download everything missing" → dry-run first, report the count, then run it
   and report the stats.
 - "is <album> downloaded?" → `ytm album state "<album>"`.
-- "stop listening" → `ytm pause`; to shut the hidden browser down entirely use
+- "play offline" / "only downloaded songs" → add `--offline` (or set
+  `YTM_OFFLINE=1`); it covers play, album/playlist play, queue add and filters
+  search/library reads. Do not add `--offline` unless asked: online `play`
+  downloads the track it plays.
+- "stop listening" → `ytm stop` (pause and rewind); `ytm pause` keeps the
+  position; to shut the hidden browser down entirely use
   `ytm browser stop`.
 - "my foot pedal does nothing" (Vidami Blue) → `ytm listen --learn` to see the
   chord a pedal sends, then `ytm listen` (or `--map`) to act on it. The pedal is

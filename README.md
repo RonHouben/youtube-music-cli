@@ -95,6 +95,7 @@ npm link          # puts `ytm` on your PATH
 ytm play "Giant Steps"          # search and play a song
 ytm play --album "Kind Of Blue" # play an album
 ytm pause | resume | toggle
+ytm stop                       # stop playback and rewind to the start
 ytm next | prev
 ytm now
 ytm tui                        # full-screen player with a live audio visualizer
@@ -205,6 +206,37 @@ artists are opaque in the entity payloads; they come from the app's local
 `FEmusic_offline_*` views when the player is usable (`--tab` with *Allow
 JavaScript from Apple Events*, or a signed-in headless player). Otherwise the
 result lists the stored IDs. Downloads belong to one profile and do not sync.
+
+## Offline mode
+
+`--offline` (or `YTM_OFFLINE=1`) narrows everything to what is already stored on
+this device:
+
+```bash
+ytm --offline play "Pink Moon"
+ytm --offline search "nick drake"
+ytm --offline library albums
+ytm --offline album tracks "Pink Moon"
+ytm --offline playlist list
+ytm --offline queue add "Pink Moon"
+YTM_OFFLINE=1 ytm now
+```
+
+A track plays only when its video id is in the local media store; an album or
+playlist counts when its playlist id is stored. Anything that would play
+something else exits 1 with a JSON error, and reads (`search`, `library albums`,
+`album tracks`, `playlist list`, `playlist tracks`) filter their results down to
+downloaded entries.
+
+The index is read from the player being driven, never from another profile: the
+headless player and a Chrome tab (`--tab`) keep separate stores, so offline mode
+fails with a hint when the active player has nothing downloaded but another
+profile does.
+
+Without `--offline`, `ytm play` keeps a copy of the track it is about to play
+(`album play` does the same for the album) and reports what the menu said in
+`"download"`: `downloaded`, `already_downloaded`, `menu_failed` or an error
+string. Playback still starts when that best-effort download does not.
 
 ## Foot pedal (Vidami Blue)
 
