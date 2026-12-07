@@ -77,8 +77,10 @@ export class Tui {
   private lastQueueAt = 0;
   private lastFrame = 0;
   private lastTapTry = 0;
-  private lastT: number | null = null;
-  private lastTAt = 0;
+  private baseT: number | null = null;
+  private baseAt = 0;
+  private lastBarT: number | null = null;
+  private lastBarAt = 0;
   private tapOff = false;
   private entered = false;
   private lastTitle: string | null = null;
@@ -192,13 +194,20 @@ export class Tui {
     try {
       const p = await probePlayer(this.client.tab);
       this.error = null;
-      this.detectStall(p, now);
+      if (p.barT !== null && p.barT !== this.lastBarT) {
+        this.lastBarT = p.barT;
+        this.lastBarAt = now;
+      }
+      if (p.barT !== null && p.barT !== this.baseT) {
+        this.baseT = p.barT;
+        this.baseAt = now;
+      }
       this.probe = p;
       if (p.title && p.title !== this.lastTitle) {
         if (this.lastTitle !== null) this.scene.reset();
         this.lastTitle = p.title;
       }
-      if (p.hasVideo && !p.freq && now - this.lastTapTry > 3000) {
+      if (p.hasVideo && p.aligned && !p.freq && now - this.lastTapTry > 3000) {
         this.lastTapTry = now;
         const tap = await installAudioTap(this.client.tab);
         this.tapOff = !tap.ok;
@@ -227,24 +236,27 @@ export class Tui {
     }
   }
 
-  private detectStall(p: PlayerProbe, now: number) {
-    if (p.paused) {
-      this.lastT = p.t;
-      this.lastTAt = now;
-      return;
-    }
-    if (this.lastT === null || p.t === null || Math.abs(p.t - this.lastT) > 0.01) {
-      this.lastT = p.t;
-      this.lastTAt = now;
-    }
-  }
-
   private get stalled(): boolean {
     const p = this.probe;
-    if (!p || p.paused || p.t === null) return false;
-    const frozen = Date.now() - this.lastTAt > 2500;
-    const hungry = (p.readyState ?? 4) < 3 && (p.buffered ?? 1) < 0.5;
-    return frozen || hungry;
+    if (!p) return false;
+    if (p.state === 3) return true;
+    if (!p.playing || p.barT === null) return false;
+    return Date.now() - this.lastBarAt > 2500;
+  }
+
+  /** Progress clock: the player bar's value, interpolated between updates. */
+  private get elapsed(): number {
+    const p = this.probe;
+    if (!p) return 0;
+    const base = this.baseT ?? p.barT ?? p.t ?? 0;
+    if (!p.playing || p.state === 3) return base;
+    return Math.min(p.barD ?? Number.MAX_SAFE_INTEGER, base + (Date.now() - this.baseAt) / 1000);
+  }
+
+  private get duration(): number | null {
+    const p = this.probe;
+    if (!p) return null;
+    return p.barD ?? p.d ?? null;
   }
 
   private setStatus(text: string, tone: Tone = 'info') {
@@ -338,9 +350,8 @@ export class Tui {
   }
 
   private seekBy(delta: number) {
-    const p = this.probe;
-    if (p?.t == null) return;
-    const target = Math.max(0, Math.min(p.d ?? Number.MAX_SAFE_INTEGER, p.t + delta));
+    if (this.duration == null) return;
+    const target = Math.max(0, Math.min(this.duration, this.elapsed + delta));
     void this.action(`seek ${delta > 0 ? '+' : ''}${delta}s`, () => this.client.seek(target));
   }
 
@@ -386,10 +397,8 @@ export class Tui {
     const title = p?.title ?? (this.error ? 'Player unavailable' : 'Connecting…');
     const icon = p?.playing ? '▶' : '‖';
 
-    const dur =
-      p?.d && Number.isFinite(p.d)
-        ? `${clock(p.t ?? 0)} / ${clock(p.d)}`
-        : p?.time ?? '';
+    const total = this.duration;
+    const dur = total ? `${clock(this.elapsed)} / ${clock(total)}` : p?.time ?? '';
     const right = `${icon} ${dur}`.trim();
     const titleMax = Math.max(8, w - right.length - 5);
 
@@ -414,9 +423,9 @@ export class Tui {
 
   private drawProgress(row: number) {
     const w = this.w;
-    const p = this.probe;
-    const ratio = p?.d && p.t != null ? Math.max(0, Math.min(1, p.t / p.d)) : 0;
-    if (!p?.d) {
+    const total = this.duration;
+    const ratio = total ? Math.max(0, Math.min(1, this.elapsed / total)) : 0;
+    if (!total) {
       this.canvas.hline(0, row, w, '─', fg(THEME.faint, { dim: true }));
       return;
     }

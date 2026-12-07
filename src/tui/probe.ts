@@ -11,6 +11,13 @@ export interface PlayerProbe {
   playing: boolean;
   liked: boolean;
   muted: boolean;
+  /** Elapsed/duration as shown by the player bar (authoritative UI clock). */
+  barT: number | null;
+  barD: number | null;
+  /** 1 playing, 2 paused, 3 buffering. */
+  state: number | null;
+  /** True when the <video> element's clock matches the player bar. */
+  aligned: boolean;
   /** Precise media position in seconds. */
   t: number | null;
   /** Media duration; null for live/unknown. */
@@ -36,16 +43,24 @@ const PROBE = `(()=>{
   const label=(p)=>{const b=buttons.find(x=>(x.getAttribute('aria-label')||'').startsWith(p));return b?b.getAttribute('aria-label'):null};
   const has=(l)=>buttons.some(x=>x.getAttribute('aria-label')===l);
   const text=(sel)=>{const e=bar&&bar.querySelector(sel);return e?e.textContent.trim():null};
+  const tm=text('.time-info');
+  const mm=tm&&tm.match(/(\\d+):(\\d+)\\s*\\/\\s*(\\d+):(\\d+)/);
+  const barT=mm?(+mm[1])*60+(+mm[2]):null;
+  const barD=mm?(+mm[3])*60+(+mm[4]):null;
+  let state=null;
+  try{const pl=document.querySelector('ytmusic-player');if(pl&&pl.getPlayer)state=pl.getPlayer().getPlayerState()}catch(e){}
+  const aligned=barT!=null&&v&&!v.paused&&Math.abs(v.currentTime-barT)<=4;
   let freq=null;
-  try{const s=window.__ytmVis; if(s&&s.an&&v&&!v.paused){s.an.getByteFrequencyData(s.buf);freq=Array.from(s.buf)}}catch(e){}
+  try{const s=window.__ytmVis; if(s&&s.an&&v&&!v.paused&&aligned){s.an.getByteFrequencyData(s.buf);freq=Array.from(s.buf)}}catch(e){}
   let buffered=null;
   try{
     if(v&&v.buffered&&v.buffered.length) buffered=Math.max(0,v.buffered.end(v.buffered.length-1)-v.currentTime);
   }catch(e){}
   return {
-    title:text('.title'), byline:text('.byline'), time:text('.time-info'),
+    title:text('.title'), byline:text('.byline'), time:tm,
     playing:has('Pause'), liked:has('Unlike'),
     muted:v?v.muted:false,
+    barT, barD, state, aligned,
     t:v?Math.round(v.currentTime*100)/100:null,
     d:v&&isFinite(v.duration)?v.duration:null,
     paused:v?v.paused:null, hasVideo:!!v,
