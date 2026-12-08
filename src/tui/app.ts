@@ -463,11 +463,16 @@ export class Tui {
         this.lastTitle = p.title;
         this.seekAnchor = null;
       }
-      if (p.hasVideo && p.aligned && !p.freq && now - this.lastTapTry > 3000) {
+      if (
+        p.hasVideo &&
+        p.playing &&
+        (!p.freq || p.tapState !== 'running') &&
+        now - this.lastTapTry > 1000
+      ) {
         this.lastTapTry = now;
         const tap = await installAudioTap(this.client.tab);
         this.tapOff = !tap.ok;
-      } else if (p.freq) {
+      } else if (p.freq && p.tapState === 'running') {
         this.tapOff = false;
       }
     } catch (e) {

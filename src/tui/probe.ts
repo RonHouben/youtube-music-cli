@@ -17,8 +17,8 @@ export interface PlayerProbe {
   barD: number | null;
   /** 1 playing, 2 paused, 3 buffering. */
   state: number | null;
-  /** True when the <video> element's clock matches the player bar. */
-  aligned: boolean;
+  /** AudioContext state behind the visualizer tap, when installed. */
+  tapState: string | null;
   /** Precise media position in seconds. */
   t: number | null;
   /** Media duration; null for live/unknown. */
@@ -56,9 +56,15 @@ const PROBE = `(()=>{
   const barD=mm?(+mm[3])*60+(+mm[4]):null;
   let state=null;
   try{const pl=document.querySelector('ytmusic-player');if(pl&&pl.getPlayer)state=pl.getPlayer().getPlayerState()}catch(e){}
-  const aligned=barT!=null&&v&&!v.paused&&Math.abs(v.currentTime-barT)<=4;
   let freq=null;
-  try{const s=window.__ytmVis; if(s&&s.an&&s.el===v&&v&&!v.paused&&aligned){s.an.getByteFrequencyData(s.buf);freq=Array.from(s.buf)}}catch(e){}
+  let tapState=null;
+  try{
+    const s=window.__ytmVis;
+    if(s&&s.ctx) tapState=s.ctx.state;
+    // The player bar and the media element can run on different clocks, so
+    // never gate the analyser on them matching; just use the attached element.
+    if(s&&s.an&&s.el===v&&v&&!v.paused){s.an.getByteFrequencyData(s.buf);freq=Array.from(s.buf)}
+  }catch(e){}
   let buffered=null;
   try{
     if(v&&v.buffered&&v.buffered.length) buffered=Math.max(0,v.buffered.end(v.buffered.length-1)-v.currentTime);
@@ -67,7 +73,7 @@ const PROBE = `(()=>{
     title:text('.title'), byline:text('.byline'), time:tm,
     playing:has('Pause'), liked:has('Unlike'),
     muted:v?v.muted:false,
-    barT, barD, state, aligned,
+    barT, barD, state, tapState,
     t:v?Math.round(v.currentTime*100)/100:null,
     d:v&&isFinite(v.duration)?v.duration:null,
     paused:v?v.paused:null, hasVideo:!!v,
