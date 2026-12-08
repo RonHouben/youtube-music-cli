@@ -169,11 +169,13 @@ spatial resolution the terminal cell grid can offer: 2×4 dots per cell, about
 25,000 dot samples in a typical stage. Colour follows `COLORTERM`/`TERM`
 (truecolor, 256 or 16 colours; `NO_COLOR` disables it).
 
-The queue pane shows the track that is playing and everything still upcoming;
-tracks that have already played drop off, so it stays a queue instead of growing
-into a history. Move the selection with `j`/`k` and play it with `enter`, or
-hover the queue pane and use the mouse wheel or trackpad to scroll it; scrolling
-back to the current row resumes following playback.
+The queue pane shows each track's title with its artist underneath and the
+length on the right (a single line per track when the pane is short), starting
+with the track that is playing and everything still upcoming; tracks that have
+already played drop off, so it stays a queue instead of growing into a history.
+Move the selection with `j`/`k` and play it with `enter`, or hover the queue
+pane and use the mouse wheel or trackpad to scroll it; scrolling back to the
+current row resumes following playback.
 
 ```bash
 ytm tui                # 30 fps

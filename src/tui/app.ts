@@ -1801,8 +1801,11 @@ export class Tui {
     const count = `${shown}`;
     this.canvas.text(x + w - count.length - 1, y, count, fg(THEME.faint));
 
-    const rows = h - 1;
-    if (rows < 1) return;
+    const lines = h - 1;
+    if (lines < 1) return;
+    // Title over artist, like a YouTube Music list; a short pane stays compact.
+    const perItem = lines >= 8 ? 2 : 1;
+    const rows = Math.floor(lines / perItem);
     const half = Math.floor(rows / 2);
     const maxTop = Math.max(0, shown - rows);
     const anchor = (this.follow ? items.findIndex((i) => i.current) : this.selected) - start;
@@ -1812,7 +1815,7 @@ export class Tui {
       const i = start + top + r;
       const item = items[i];
       if (!item) break;
-      const rowY = y + 1 + r;
+      const rowY = y + 1 + r * perItem;
       const isSel = i === this.selected;
       const isCur = item.current;
       const missing = this.offline && this.offlineTracks !== null && !this.downloaded(item.videoId);
@@ -1822,16 +1825,29 @@ export class Tui {
           ? fg(THEME.amber, { bold: true })
           : fg(THEME.muted);
       const style: Style = isSel ? { ...base, bg: '#33281c' } : base;
+      const bg = isSel ? { bg: '#33281c' } : null;
 
-      const marker = isCur ? '▶' : ' ';
-      const num = String(i - start + 1).padStart(2);
+      const marker = isCur ? '▶ ' : '  ';
       const len = item.length ?? '';
-      const titleW = w - 6 - (len ? len.length + 1 : 0);
+      const titleW = w - 4 - (len ? len.length + 1 : 0);
       const title = truncate(item.title, Math.max(4, titleW));
-      this.canvas.fill(x, rowY, w, ' ', isSel ? { bg: '#33281c' } : null);
-      this.canvas.text(x, rowY, `${marker}${num} `, style);
-      this.canvas.text(x + 4, rowY, title, style);
+      this.canvas.fill(x, rowY, w, ' ', bg);
+      this.canvas.text(x, rowY, marker, style);
+      this.canvas.text(x + 2, rowY, title, style);
       if (len) this.canvas.text(x + w - len.length - 1, rowY, len, isSel ? style : fg(THEME.faint));
+
+      if (perItem === 1) continue;
+      const artist = primaryByline(item.byline) || item.byline || '';
+      if (!artist) continue;
+      const artistBase = missing
+        ? fg(THEME.faint, { dim: true })
+        : isCur
+          ? fg(THEME.amberDim)
+          : fg(THEME.faint);
+      const artistStyle: Style = isSel ? { ...artistBase, bg: '#33281c' } : artistBase;
+      const artistY = rowY + 1;
+      this.canvas.fill(x, artistY, w, ' ', bg);
+      this.canvas.text(x + 2, artistY, truncate(artist, Math.max(4, w - 3)), artistStyle);
     }
   }
 
