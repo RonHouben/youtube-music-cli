@@ -94,7 +94,9 @@ ytm doctor
   play-next command, and albums are not queued as a unit).
 - "what's in the queue?" → `ytm queue list`.
 - "search while the TUI is open" → press `/` there: live results over the
-  catalog, library and downloads; `enter` queues the selection after the
+  catalog, library and downloads, in a box over the dimmed player. Filters in
+  the query: `s:`/`a:`/`p:` (songs, albums, playlists) as a word of their own,
+  and `@artist` to the end, e.g. `a: @miles davis`; `enter` queues the selection after the
   current item and starts it (albums/playlists in full) without replacing the
   queue. `↓` focuses the result list, where `q` appends the highlighted row to
   the end of the queue without changing playback. `→` opens an inline details

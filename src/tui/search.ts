@@ -34,6 +34,135 @@ export interface LocalSources {
 
 export const MAX_RESULTS = 30;
 
+/** Words that limit a search to one kind of result: `s:`, `album:` and so on. */
+const KIND_FILTERS: Record<string, ResultKind> = {
+  's:': 'song',
+  'song:': 'song',
+  'songs:': 'song',
+  'a:': 'album',
+  'album:': 'album',
+  'albums:': 'album',
+  'p:': 'playlist',
+  'playlist:': 'playlist',
+  'playlists:': 'playlist',
+};
+
+export const KIND_LABEL: Record<ResultKind, string> = {
+  song: 'Songs',
+  album: 'Albums',
+  playlist: 'Playlists',
+};
+
+/** A filter word inside the raw query, in code points, end exclusive. */
+export interface FilterSpan {
+  start: number;
+  end: number;
+}
+
+export interface ParsedQuery {
+  /** What to match against titles (filters removed). */
+  text: string;
+  /** Only this kind of result, or every kind. */
+  kind: ResultKind | null;
+  /** Only results by this artist/creator (`@name`), or anyone. */
+  artist: string | null;
+  /** Where the filter words sit in the raw query, for highlighting. */
+  spans: FilterSpan[];
+}
+
+/**
+ * Split a search box query into its filters and the text to match.
+ *
+ * - `s:` / `song:`, `a:` / `album:`, `p:` / `playlist:` as a word of their
+ *   own (anywhere) limit the results to that kind; the last one wins.
+ * - `@` starts an artist filter that runs to the end of the query: `@miles
+ *   davis` keeps only results by Miles Davis.
+ *
+ * Everything else is ordinary search text, so `s:pink` or `re:stacks` stay
+ * as they are.
+ */
+export function parseQuery(raw: string): ParsedQuery {
+  const chars = [...raw];
+  const words: { word: string; start: number; end: number }[] = [];
+  let i = 0;
+  while (i < chars.length) {
+    if (/\s/.test(chars[i])) {
+      i++;
+      continue;
+    }
+    const start = i;
+    while (i < chars.length && !/\s/.test(chars[i])) i++;
+    words.push({ word: chars.slice(start, i).join(''), start, end: i });
+  }
+
+  let kind: ResultKind | null = null;
+  let artistAt: number | null = null;
+  const text: string[] = [];
+  const artist: string[] = [];
+  const spans: FilterSpan[] = [];
+  for (const w of words) {
+    const filter = KIND_FILTERS[w.word.toLowerCase()];
+    if (filter) {
+      kind = filter;
+      spans.push({ start: w.start, end: w.end });
+      continue;
+    }
+    if (artistAt === null && w.word.startsWith('@')) {
+      artistAt = w.start;
+      if (w.word.length > 1) artist.push(w.word.slice(1));
+      continue;
+    }
+    (artistAt === null ? text : artist).push(w.word);
+  }
+  if (artistAt !== null) {
+    // The artist runs to the end; highlight it as one stretch, kind words
+    // inside it included.
+    spans.push({ start: artistAt, end: words[words.length - 1].end });
+  }
+
+  return {
+    text: text.join(' '),
+    kind,
+    artist: artist.length ? artist.join(' ') : null,
+    spans: spans.sort((a, b) => a.start - b.start),
+  };
+}
+
+/** True when the query has something to search for besides filter words. */
+export function hasTerms(q: ParsedQuery): boolean {
+  return !!normText(q.text) || !!normText(q.artist ?? '');
+}
+
+/** What the catalog is asked for: the text plus the artist's name. */
+export function catalogQuery(q: ParsedQuery): string {
+  return [q.text, q.artist ?? ''].map((s) => s.trim()).filter(Boolean).join(' ');
+}
+
+/** Short description of the active filters, e.g. "Albums by Miles Davis". */
+export function filterLabel(q: ParsedQuery): string {
+  const artist = q.artist?.trim();
+  if (q.kind && artist) return `${KIND_LABEL[q.kind]} by ${artist}`;
+  if (q.kind) return KIND_LABEL[q.kind];
+  if (artist) return `by ${artist}`;
+  return '';
+}
+
+/**
+ * Relevance of one row for a parsed query: zero when it is the wrong kind,
+ * by someone else, or does not match the text.
+ */
+export function scoreResult(
+  q: ParsedQuery,
+  row: Pick<SearchResult, 'kind' | 'title' | 'byline' | 'meta'>,
+): number {
+  if (q.kind && row.kind !== q.kind) return 0;
+  const artist = q.artist ? normText(q.artist) : '';
+  if (artist && scoreMatch(artist, '', row.byline) <= 0) return 0;
+  if (normText(q.text)) return scoreMatch(q.text, row.title, row.byline, row.meta);
+  // Only an artist: everything by them, ranked by how well the name matches.
+  return artist ? scoreMatch(artist, '', row.byline) : 0;
+}
+
 const GENERIC_BYLINE =
   /^(playlist|album|single|ep|mixtape|compilation|\d{4}|\d+\s+(songs?|tracks?|videos?))$/i;
 
@@ -297,7 +426,8 @@ export function localResults(
     }
   }
 
-  return out.filter((r) => scoreMatch(query, r.title, r.byline, r.meta) > 0);
+  const parsed = parseQuery(query);
+  return out.filter((r) => scoreResult(parsed, r) > 0);
 }
 
 function keyOf(r: SearchResult): string {
@@ -329,12 +459,13 @@ export function mergeAndRank(
   query: string,
   limit = MAX_RESULTS,
 ): SearchResult[] {
-  if (!query.trim()) return [];
+  const parsed = parseQuery(query);
+  if (!hasTerms(parsed)) return [];
 
   const merged = new Map<string, SearchResult>();
   for (const raw of items) {
     if (!raw.title) continue;
-    const score = scoreMatch(query, raw.title, raw.byline, raw.meta);
+    const score = scoreResult(parsed, raw);
     if (score <= 0) continue;
     const item = { ...raw, score };
     const key = keyOf(item);

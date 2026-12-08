@@ -14,6 +14,7 @@ import {
   type PlaylistRef,
 } from '../api.js';
 import { Canvas, modalRect } from './canvas.js';
+import { editInput, insertText, scrollStart, type EditKey, type LineInput } from './input.js';
 import { loopBadge, timelineCells } from './timeline.js';
 import { THEME, Visualizer } from './scene.js';
 import {
@@ -40,10 +41,16 @@ import {
   type DownloadTarget,
 } from '../download.js';
 import {
+  catalogQuery,
   catalogResults,
+  filterLabel,
+  hasTerms,
   localResults,
+  MAX_RESULTS,
   mergeAndRank,
+  parseQuery,
   primaryByline,
+  type ResultKind,
   type SearchResult,
 } from './search.js';
 import {
@@ -105,6 +112,8 @@ interface DetailRow {
 interface SearchState {
   open: boolean;
   query: string;
+  /** Text cursor inside the query, in code points. */
+  cursor: number;
   results: SearchResult[];
   selected: number;
   /** Where keys go: the query input, or the highlighted result row. */
@@ -123,6 +132,38 @@ interface SearchState {
   /** Bumped on every edit so stale responses are dropped. */
   seq: number;
   ranQuery: string;
+}
+
+/** Text-field keys in the search box: arrows, Home/End and the usual Emacs/⌥ chords. */
+function inputKey(name: string, key: Key): EditKey | null {
+  // ⌥← / ⌥→ arrive as meta+arrow or as ESC b / ESC f.
+  if (key.meta && (name === 'left' || name === 'b')) return 'wordLeft';
+  if (key.meta && (name === 'right' || name === 'f')) return 'wordRight';
+  if (key.meta && name === 'backspace') return 'deleteWord';
+  if (key.ctrl && name === 'left') return 'wordLeft';
+  if (key.ctrl && name === 'right') return 'wordRight';
+  if (key.ctrl) {
+    if (name === 'a') return 'home';
+    if (name === 'e') return 'end';
+    if (name === 'b') return 'left';
+    if (name === 'f') return 'right';
+    if (name === 'd') return 'delete';
+    if (name === 'w') return 'deleteWord';
+    if (name === 'u') return 'clear';
+    return null;
+  }
+  if (key.meta) return null;
+  switch (name) {
+    case 'left':
+    case 'right':
+    case 'home':
+    case 'end':
+    case 'backspace':
+    case 'delete':
+      return name;
+    default:
+      return null;
+  }
 }
 
 type Tone = 'info' | 'ok' | 'alert';
@@ -241,6 +282,7 @@ export class Tui {
   private readonly search: SearchState = {
     open: false,
     query: '',
+    cursor: 0,
     results: [],
     selected: 0,
     focus: 'input',
@@ -1016,7 +1058,7 @@ export class Tui {
   /** Re-run the current query when a library/download snapshot arrives. */
   private refreshSearch() {
     if (!this.search.open) return;
-    if (!this.search.query.trim()) return;
+    if (!hasTerms(parseQuery(this.search.query))) return;
     this.search.due = Date.now();
   }
 
@@ -1051,6 +1093,7 @@ export class Tui {
     this.scene.clearPointer();
     this.search.open = true;
     this.search.query = '';
+    this.search.cursor = 0;
     this.search.results = [];
     this.search.selected = 0;
     this.search.focus = 'input';
@@ -1161,6 +1204,13 @@ export class Tui {
       this.search.track = null;
       return;
     }
+    if (this.search.focus === 'input') {
+      const edit = inputKey(name, key);
+      if (edit) {
+        this.editQuery(edit);
+        return;
+      }
+    }
     if (name === 'right') {
       if (this.search.focus !== 'results' || !this.search.results.length) return;
       if (!this.search.expanded) {
@@ -1173,18 +1223,6 @@ export class Tui {
       if (this.search.focus === 'results' && this.search.expanded) this.collapseDetail();
       return;
     }
-    if (name === 'backspace') {
-      if (this.search.focus !== 'input') return;
-      this.search.query = [...this.search.query].slice(0, -1).join('');
-      this.afterQueryEdit();
-      return;
-    }
-    if (key.ctrl && name === 'u') {
-      if (this.search.focus !== 'input') return;
-      this.search.query = '';
-      this.afterQueryEdit();
-      return;
-    }
     if (key.ctrl || key.meta) return;
     const ch = key.sequence ?? str ?? '';
     if (!ch || ch < ' ' || ch === '\x7f' || [...ch].length !== 1) return;
@@ -1193,15 +1231,26 @@ export class Tui {
       else if (ch === 'd' || ch === 'D') this.downloadSelected();
       return;
     }
-    this.search.query += ch;
-    this.afterQueryEdit();
+    this.setQuery(insertText({ text: this.search.query, cursor: this.search.cursor }, ch));
+  }
+
+  /** Move the cursor or edit the query; only real text changes search again. */
+  private editQuery(edit: EditKey) {
+    this.setQuery(editInput({ text: this.search.query, cursor: this.search.cursor }, edit));
+  }
+
+  private setQuery(next: LineInput) {
+    const changed = next.text !== this.search.query;
+    this.search.query = next.text;
+    this.search.cursor = next.cursor;
+    if (changed) this.afterQueryEdit();
   }
 
   private afterQueryEdit() {
     this.search.focus = 'input';
     this.collapseDetail();
     this.search.seq++;
-    if (!this.search.query.trim()) {
+    if (!hasTerms(parseQuery(this.search.query))) {
       this.search.results = [];
       this.search.selected = 0;
       this.search.loading = false;
@@ -1294,8 +1343,9 @@ export class Tui {
 
   private async runSearch() {
     const query = this.search.query.trim();
+    const parsed = parseQuery(query);
     const seq = ++this.search.seq;
-    if (!query) {
+    if (!hasTerms(parsed)) {
       this.search.results = [];
       this.search.loading = false;
       this.search.error = null;
@@ -1312,10 +1362,14 @@ export class Tui {
 
     let catalog: SearchResult[] = [];
     if (!this.offline) {
+      // A kind filter asks only for that kind, and for more of it.
+      const ask = catalogQuery(parsed);
+      const limit = parsed.kind ? MAX_RESULTS : 12;
+      const want = (kind: ResultKind) => !parsed.kind || parsed.kind === kind;
       const [songs, albums, playlists] = await Promise.allSettled([
-        searchSongs(query, 12),
-        searchAlbums(query, 12),
-        searchPlaylists(query, 12),
+        want('song') ? searchSongs(ask, limit) : Promise.resolve([]),
+        want('album') ? searchAlbums(ask, limit) : Promise.resolve([]),
+        want('playlist') ? searchPlaylists(ask, limit) : Promise.resolve([]),
       ]);
       catalog = catalogResults(
         songs.status === 'fulfilled' ? songs.value : [],
@@ -1783,7 +1837,9 @@ export class Tui {
     this.canvas.set(right, y, '╮', border);
     this.canvas.set(x, bottom, '╰', border);
     this.canvas.set(right, bottom, '╯', border);
-    this.canvas.text(x + 2, y, ' Search ', fg(THEME.amberBright, { bg: base, bold: true }));
+    const filters = filterLabel(parseQuery(this.search.query));
+    const title = truncate(filters ? `Search · ${filters}` : 'Search', w - 6);
+    this.canvas.text(x + 2, y, ` ${title} `, fg(THEME.amberBright, { bg: base, bold: true }));
 
     this.drawSearch(x + 1, y + 1, w - 2, h - 2);
   }
@@ -1829,6 +1885,8 @@ export class Tui {
     for (let r = 0; r < h; r++) this.canvas.fill(x, y + r, w, ' ', { bg: base });
 
     const s = this.search;
+    const parsed = parseQuery(s.query);
+    const searching = hasTerms(parsed);
     const waitingDownloads = this.offline && !this.offlineReport && !this.offlineError;
     const busy = s.loading || waitingDownloads;
 
@@ -1838,21 +1896,37 @@ export class Tui {
         : 'checking downloads…'
       : busy
         ? 'searching…'
-        : s.query.trim()
+        : searching
           ? `${s.results.length} result${s.results.length === 1 ? '' : 's'}`
           : '';
     const statusW = status ? textWidth(status) + 1 : 0;
 
     const chars = [...s.query];
     const room = Math.max(4, w - 4 - statusW);
-    while (chars.length && textWidth(chars.join('')) > room) chars.shift();
-    const shown = chars.join('');
+    const cursor = Math.max(0, Math.min(chars.length, s.cursor));
+    const skipped = scrollStart(chars, cursor, room, textWidth);
 
     this.canvas.text(x + 1, y, '/', fg(THEME.amber, { bold: true, bg: base }));
-    this.canvas.text(x + 3, y, shown, { fg: THEME.text, bg: base });
-    const cursorX = x + 3 + textWidth(shown);
-    if (s.focus === 'input' && cursorX < x + w - 1) {
-      this.canvas.text(cursorX, y, '▌', fg(THEME.amberBright, { bg: base }));
+    // Filter words (s:, a:, p:, @artist) light up as they are recognised.
+    const inputEnd = x + 3 + room;
+    const editing = s.focus === 'input';
+    let colX = x + 3;
+    for (let i = skipped; i < chars.length; i++) {
+      const cw = textWidth(chars[i]);
+      if (colX + cw > inputEnd) break;
+      const filter = parsed.spans.some((sp) => i >= sp.start && i < sp.end);
+      // The cursor sits on a letter as a solid block, like a terminal's.
+      const style: Style =
+        editing && i === cursor
+          ? { fg: base, bg: THEME.amberBright, bold: filter }
+          : filter
+            ? fg(THEME.amber, { bg: base, bold: true })
+            : { fg: THEME.text, bg: base };
+      this.canvas.text(colX, y, chars[i], style);
+      colX += cw;
+    }
+    if (editing && cursor >= chars.length && colX < inputEnd) {
+      this.canvas.text(colX, y, '▌', fg(THEME.amberBright, { bg: base }));
     }
     if (status) {
       this.canvas.text(x + w - statusW, y, status, fg(THEME.faint, { bg: base }));
@@ -1885,21 +1959,22 @@ export class Tui {
     const rows = h - 2;
     if (rows < 1) return;
 
-    if (!s.query.trim()) {
-      this.canvas.text(
-        x + 1,
-        y + 2,
-        truncate('Type to search songs, albums and playlists.', w - 2),
-        fg(THEME.muted, { bg: base }),
-      );
-      if (rows > 1) {
-        this.canvas.text(
-          x + 1,
-          y + 3,
-          truncate('enter plays right away — ↓ then → for details, q to queue only, D to download.', w - 2),
-          fg(THEME.faint, { bg: base, dim: true }),
-        );
-      }
+    if (!searching) {
+      const help: [string, string][] = [
+        [
+          parsed.kind
+            ? `Type to search ${filterLabel(parsed).toLowerCase()}.`
+            : 'Type to search songs, albums and playlists.',
+          THEME.muted,
+        ],
+        ['enter plays right away — ↓ then → for details, q to queue only, D to download.', THEME.faint],
+        ['', THEME.faint],
+        ['Filters:  s: songs   a: albums   p: playlists   @artist', THEME.amberDim],
+        ['e.g.  a: @miles davis   ·   s: so what @miles   ·   p: late night jazz', THEME.faint],
+      ];
+      help.slice(0, rows).forEach(([line, color], i) => {
+        this.canvas.text(x + 1, y + 2 + i, truncate(line, w - 2), fg(color, { bg: base, dim: color === THEME.faint }));
+      });
       return;
     }
 

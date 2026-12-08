@@ -152,7 +152,9 @@ command fails and names the profile that does have them.
   hides tracks that already played and follows the current one; the mouse wheel
   over that pane scrolls its selection.
 - "Search while the TUI is open" → press `/`: live results over the catalog,
-  library and downloads; enter queues the selection after the current item and
+  library and downloads, in a box over the dimmed player. Filters in the
+  query: `s:`/`a:`/`p:` (songs, albums, playlists) as a word of their own, and
+  `@artist` to the end, e.g. `a: @miles davis`; enter queues the selection after the current item and
   starts it (albums/playlists in full) without replacing the queue. ↓ focuses
   the result list, where `q` appends the highlighted row to the end of the queue
   without changing playback; `D` downloads the highlighted row (or the track in

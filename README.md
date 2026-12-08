@@ -223,13 +223,19 @@ check off.
 | `q` | quit |
 
 Press `/` for a live search: results appear as you type, in one relevance-ranked
-list over the stage while the queue stays visible. It covers YouTube Music
+list in a box over the dimmed player. It covers YouTube Music
 songs, albums and playlists, the albums and playlists in your library, and the
 tracks/releases you have downloaded. Downloaded rows show a `💾` in front of
 the title and library rows a `LIB` tag; duplicates are merged. Query words are
 matched independently and in any order, so `miles blue` finds *Kind Of Blue* by
 Miles Davis, combined with a year even (`miles 1959`), and small typos such as
-`miels davsi` are tolerated. Typing edits the query; `↓` moves focus to the
+`miels davsi` are tolerated. Filters narrow the results: `s:`, `a:` and `p:`
+(or `song:`, `album:`, `playlist:`) as a word of their own keep only songs,
+albums or playlists, and `@` keeps only results by an artist, up to the end of
+the query. They combine and light up as you type them: `a: @miles davis` lists
+albums by Miles Davis, `s: so what @miles` his recordings of *So What*, and
+`p: late night jazz` only playlists; the box's title shows the active filters.
+Typing edits the query; `↓` moves focus to the
 result list, and `↑` past the top result returns to the text box. With a row
 highlighted, `enter` queues it next and starts it (a song starts that track; an
 album or playlist starts in full) without replacing the queue — everything that
@@ -240,7 +246,10 @@ songs show artist, album and duration, while albums and playlists list every
 track with their count and total runtime. `↓` enters the track list and
 `↑`/`↓` walk it; `enter` plays the highlighted track and `q` queues it, just
 like a search result. `←` closes the panel, and details are cached for the
-session. `esc` closes, and `ctrl+u` clears the query. With the result list
+session. `esc` closes, and `ctrl+u` clears the query. In the text box, `←`/`→`
+move the cursor between letters to fix a typo (`⌥←`/`⌥→` jump a word, `home`/`end`
+or `ctrl+a`/`ctrl+e` to either end), and `backspace`, `delete` and `ctrl+w` edit
+at the cursor. With the result list
 focused, `D` downloads the highlighted row: a song, an album or a playlist in
 full, or the track selected in a details panel. The exact track gets its `💾`
 badge and is immediately usable in offline mode. If Chrome is quit, the same

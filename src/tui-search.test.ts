@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  catalogQuery,
   catalogResults,
+  filterLabel,
+  hasTerms,
   localResults,
   mergeAndRank,
   normText,
+  parseQuery,
   scoreMatch,
   type SearchResult,
 } from './tui/search.js';
@@ -161,4 +165,68 @@ test('mergeAndRank orders exact titles first and drops non-matches', () => {
     ['Blue', 'Blue in Green', 'Kind Of Blue'],
   );
   assert.deepEqual(mergeAndRank(rows, '   '), []);
+});
+
+test('parseQuery pulls kind and artist filters out of the text', () => {
+  const q = parseQuery('a: @miles davis');
+  assert.equal(q.kind, 'album');
+  assert.equal(q.artist, 'miles davis');
+  assert.equal(q.text, '');
+  assert.deepEqual(q.spans, [
+    { start: 0, end: 2 },
+    { start: 3, end: 15 },
+  ]);
+
+  const late = parseQuery('kind of blue album:');
+  assert.equal(late.kind, 'album');
+  assert.equal(late.text, 'kind of blue');
+  assert.equal(late.artist, null);
+
+  // The last kind wins; kind words after @ are still filters.
+  const both = parseQuery('s: so what @miles p:');
+  assert.equal(both.kind, 'playlist');
+  assert.equal(both.text, 'so what');
+  assert.equal(both.artist, 'miles');
+});
+
+test('parseQuery leaves look-alike words as search text', () => {
+  const q = parseQuery('s:pink re:stacks');
+  assert.equal(q.kind, null);
+  assert.equal(q.text, 's:pink re:stacks');
+  assert.deepEqual(q.spans, []);
+});
+
+test('filter words alone are not something to search for', () => {
+  assert.equal(hasTerms(parseQuery('a:')), false);
+  assert.equal(hasTerms(parseQuery('s: @')), false);
+  assert.equal(hasTerms(parseQuery('@nick drake')), true);
+  assert.equal(catalogQuery(parseQuery('s: so what @miles davis')), 'so what miles davis');
+  assert.equal(filterLabel(parseQuery('a: @Miles Davis')), 'Albums by Miles Davis');
+  assert.equal(filterLabel(parseQuery('p: jazz')), 'Playlists');
+  assert.equal(filterLabel(parseQuery('@Nick Drake')), 'by Nick Drake');
+  assert.equal(filterLabel(parseQuery('jazz')), '');
+});
+
+test('kind and artist filters narrow the ranked results', () => {
+  const rows = catalogResults(
+    [
+      { title: 'So What', artist: 'Miles Davis', videoId: 'v1' },
+      { title: 'So What', artist: 'Pink', videoId: 'v2' },
+    ] as never,
+    [{ title: 'Kind Of Blue', artist: 'Miles Davis', browseId: 'MPREb1' }] as never,
+    [{ title: 'Miles Davis Essentials', subtitle: 'YouTube Music', playlistId: 'PL1' }] as never,
+  );
+
+  const songsByMiles = mergeAndRank(rows, 's: so what @miles');
+  assert.deepEqual(songsByMiles.map((r) => r.videoId), ['v1']);
+
+  const albums = mergeAndRank(rows, 'a: @miles davis');
+  assert.deepEqual(albums.map((r) => r.title), ['Kind Of Blue']);
+
+  // The playlist mentions Miles in its title, not as its creator.
+  const byMiles = mergeAndRank(rows, '@miles davis');
+  assert.deepEqual(byMiles.map((r) => r.title).sort(), ['Kind Of Blue', 'So What']);
+
+  const local = localResults({ downloads }, 'a: blue');
+  assert.deepEqual(local.map((r) => r.title), ['Kind Of Blue']);
 });
