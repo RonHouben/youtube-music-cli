@@ -2,6 +2,7 @@
 import {
   RESET,
   charWidth,
+  lerpHex,
   styleKey,
   stylePrefix,
   type ColorMode,
@@ -11,6 +12,32 @@ import {
 export interface Cell {
   ch: string;
   style: Style | null;
+}
+
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * A centred modal box: about 70% of the screen, at least 60×14 when that
+ * fits, and always leaving a one-cell margin so the screen behind shows.
+ */
+export function modalRect(screenW: number, screenH: number): Rect {
+  const fit = (size: number, floor: number) => {
+    const max = Math.max(1, size - 2);
+    return Math.max(Math.min(floor, max), Math.min(max, Math.round(size * 0.7)));
+  };
+  const w = fit(screenW, 60);
+  const h = fit(screenH, 14);
+  return {
+    x: Math.floor((screenW - w) / 2),
+    y: Math.floor((screenH - h) / 2),
+    w,
+    h,
+  };
 }
 
 export class Canvas {
@@ -79,6 +106,49 @@ export class Canvas {
 
   vline(x: number, y: number, h: number, ch = '│', style: Style | null = null) {
     for (let i = 0; i < h; i++) this.set(x, y + i, ch, style);
+  }
+
+  /**
+   * Darken everything drawn so far toward black by `amount` (0–1), so a
+   * modal drawn on top stands out while the screen behind stays readable.
+   */
+  dim(amount: number) {
+    const k = Math.max(0, Math.min(1, amount));
+    for (const cell of this.cells) {
+      const s = cell.style;
+      if (!s) {
+        if (cell.ch.trim()) cell.style = { dim: true };
+        continue;
+      }
+      // Styles may be shared between cells, so build a new one.
+      cell.style = {
+        ...s,
+        fg: s.fg ? lerpHex(s.fg, '#000000', k) : undefined,
+        bg: s.bg ? lerpHex(s.bg, '#000000', k) : undefined,
+        dim: s.fg ? s.dim : true,
+        bold: false,
+      };
+    }
+  }
+
+  /**
+   * Blank any double-width glyph cut by the edges of a rectangle, so drawing
+   * inside it cannot leave half a glyph that shifts the rest of the row.
+   */
+  clip(x: number, y: number, w: number, h: number) {
+    for (let r = Math.max(0, y); r < Math.min(this.h, y + h); r++) {
+      const row = r * this.w;
+      // A wide glyph starting just left of the box spills into it.
+      const before = this.cells[row + x - 1];
+      if (x > 0 && x <= this.w && charWidth(before.ch) === 2) {
+        this.cells[row + x - 1] = { ch: ' ', style: before.style };
+      }
+      // A wide glyph starting on the box's last column spills out of it.
+      const end = x + w;
+      if (end >= 0 && end < this.w && this.cells[row + end].ch === '') {
+        this.cells[row + end] = { ch: ' ', style: null };
+      }
+    }
   }
 
   /**

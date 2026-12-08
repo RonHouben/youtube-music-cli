@@ -13,7 +13,7 @@ import {
   type AlbumRef,
   type PlaylistRef,
 } from '../api.js';
-import { Canvas } from './canvas.js';
+import { Canvas, modalRect } from './canvas.js';
 import { loopBadge, timelineCells } from './timeline.js';
 import { THEME, Visualizer } from './scene.js';
 import {
@@ -1634,6 +1634,7 @@ export class Tui {
     this.drawHeader();
     this.drawBody();
     this.drawFooter();
+    if (this.search.open) this.drawSearchModal();
     this.flush();
   }
 
@@ -1755,13 +1756,36 @@ export class Tui {
     const q = this.queuePane();
     const vizW = q ? q.x - 1 : w;
 
-    if (this.search.open) this.drawSearch(0, top, vizW, bh);
-    else this.scene.draw(this.canvas, 0, top, vizW, bh);
+    this.scene.draw(this.canvas, 0, top, vizW, bh);
 
     if (!q) return;
     const sepX = q.x - 1;
     this.canvas.vline(sepX, q.top, q.h, '│', fg(THEME.faint, { dim: true }));
     this.drawQueue(q.x, q.top, q.w, q.h);
+  }
+
+  /** Search as a centred box over the dimmed player. */
+  private drawSearchModal() {
+    this.canvas.dim(0.6);
+    const { x, y, w, h } = modalRect(this.w, this.h);
+    if (w < 10 || h < 5) return;
+    this.canvas.clip(x, y, w, h);
+
+    const base = '#1b1510';
+    const border = fg(THEME.amber, { bg: base });
+    const right = x + w - 1;
+    const bottom = y + h - 1;
+    this.canvas.hline(x + 1, y, w - 2, '─', border);
+    this.canvas.hline(x + 1, bottom, w - 2, '─', border);
+    this.canvas.vline(x, y + 1, h - 2, '│', border);
+    this.canvas.vline(right, y + 1, h - 2, '│', border);
+    this.canvas.set(x, y, '╭', border);
+    this.canvas.set(right, y, '╮', border);
+    this.canvas.set(x, bottom, '╰', border);
+    this.canvas.set(right, bottom, '╯', border);
+    this.canvas.text(x + 2, y, ' Search ', fg(THEME.amberBright, { bg: base, bold: true }));
+
+    this.drawSearch(x + 1, y + 1, w - 2, h - 2);
   }
 
   /** Lines shown under an expanded result. */
