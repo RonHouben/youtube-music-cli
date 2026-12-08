@@ -85,10 +85,10 @@ interface SearchState {
 type Tone = 'info' | 'ok' | 'alert';
 
 const keys =
-  'space play/pause  n/p track  <-> seek  l like  s shuffle  r repeat  j/k queue  enter play  / search  o offline  v vis  q quit';
+  'space play/pause  n/p track  <-> seek  l like  s shuffle  r repeat  j/k queue  enter play  / search  o online/offline  v vis  q quit';
 const keysMedium =
-  'space play  n/p skip  <-> seek  s shuf  r rep  j/k  / search  o offline  v vis  q quit';
-const keysShort = 'space play  n/p skip  <->  / find  o off  v vis  q quit';
+  'space play  n/p skip  <-> seek  s shuf  r rep  j/k  / search  o off/on  v vis  q quit';
+const keysShort = 'space play  n/p skip  <->  / find  o off/on  v vis  q quit';
 
 /** First queue row worth showing: the current item, hiding already-played rows. */
 export function queueStartIndex(items: Array<{ current: boolean }>): number {
@@ -682,7 +682,7 @@ export class Tui {
         return;
       }
       this.offline = true;
-      this.setStatus(`offline on — ${this.offlineCount()}`, 'ok');
+      this.setStatus(`offline mode — ${this.offlineCount()} downloaded`, 'ok');
       this.refreshSearch();
     });
   }
@@ -690,18 +690,18 @@ export class Tui {
   private toggleOffline() {
     if (this.offline) {
       this.offline = false;
-      this.setStatus('offline off — anything can play', 'ok');
+      this.setStatus('online — anything can play', 'ok');
       this.refreshSearch();
       return;
     }
     if (this.syncing) {
       this.offline = true;
-      this.setStatus('syncing downloads…', 'info');
+      this.setStatus('offline mode — syncing downloads…', 'info');
       return;
     }
     if (this.offlineReport) {
       this.offline = true;
-      this.setStatus(`offline on — ${this.offlineCount()}`, 'ok');
+      this.setStatus(`offline mode — ${this.offlineCount()} downloaded`, 'ok');
       this.refreshSearch();
       return;
     }
@@ -710,7 +710,7 @@ export class Tui {
       if (!this.running) return;
       if (ok) {
         this.offline = true;
-        this.setStatus(`offline on — ${this.offlineCount()}`, 'ok');
+        this.setStatus(`offline mode — ${this.offlineCount()} downloaded`, 'ok');
       } else {
         this.setStatus(this.offlineError ?? 'could not read downloads', 'alert');
       }
@@ -1168,17 +1168,22 @@ export class Tui {
     const total = this.duration;
     const dur = total ? `${clock(this.elapsed)} / ${clock(total)}` : p?.time ?? '';
     const right = `${icon} ${dur}`.trim();
-    const titleMax = Math.max(8, w - right.length - 5);
+    const rightX = w - textWidth(right) - 1;
+    // A filled mode pill next to the clock: always visible, not another dim badge.
+    const mode = this.offline ? ' OFFLINE ' : ' ONLINE ';
+    const modeColor = this.offline ? THEME.alert : THEME.ok;
+    const modeX = rightX - textWidth(mode) - 1;
+    const titleMax = Math.max(8, modeX - 4);
 
     this.canvas.text(0, 0, ' ♪ ', fg(THEME.violet, { bold: true }));
     this.canvas.text(3, 0, truncate(title, titleMax), fg(THEME.amberBright, { bold: true }));
-    this.canvas.text(w - right.length - 1, 0, right, fg(THEME.muted));
+    this.canvas.text(modeX, 0, mode, { fg: '#1b1510', bg: modeColor, bold: true });
+    this.canvas.text(rightX, 0, right, fg(THEME.muted));
 
     const parts = (p?.byline ?? '').split(' • ');
     const meta = [parts[0], parts[1]].filter(Boolean).join(' · ');
     const badges: string[] = [];
     if (this.syncing) badges.push(this.syncBlocking ? 'SYNCING' : 'CHECKING');
-    if (this.offline) badges.push('OFFLINE');
     if (p?.shuffle && !/off/i.test(p.shuffle) && p.shuffle !== 'Shuffle') badges.push('SHUF');
     if (p?.repeat && /all|one/i.test(p.repeat)) badges.push(p.repeat.includes('one') ? 'REP1' : 'REP ALL');
     if (p?.muted) badges.push('MUTED');
@@ -1220,6 +1225,9 @@ export class Tui {
       color = THEME.amberDim;
     } else if (this.error) {
       msg = `! ${this.error}`;
+    } else if (this.offline) {
+      msg = 'OFFLINE mode · downloads only · press o to go online';
+      color = THEME.alert;
     } else if (this.stalled) {
       msg = '◌ buffering — connection looks slow';
       color = THEME.muted;
