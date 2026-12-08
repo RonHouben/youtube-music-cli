@@ -139,9 +139,10 @@ command fails and names the profile that does have them.
 
 - "Play X" → `ytm play "X"`. If the user means an album, use `--album`.
 - "Open a player in the terminal" / "show a visualizer" → `ytm tui` (interactive;
-  only in a real terminal). Keys: space, n/p, ←/→, l, s, r, j/k, enter, `/`
-  (search), o (offline), q. The queue pane hides tracks that already played and
-  follows the current one; the mouse wheel over that pane scrolls its selection.
+  only in a real terminal). Keys: space, n/p, ←/→, l, s, r, j/k, enter,
+  v/shift+v (visualizer styles), `/` (search), o (offline), q. The queue pane
+  hides tracks that already played and follows the current one; the mouse wheel
+  over that pane scrolls its selection.
 - "Search while the TUI is open" → press `/`: live results over the catalog,
   library and downloads; enter queues the selection after the current item and
   starts it (albums/playlists in full) without replacing the queue. ↓ focuses

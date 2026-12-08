@@ -325,7 +325,7 @@ export class Tui {
     opts: TuiOptions = {},
   ) {
     this.mode = opts.color ?? detectColorMode();
-    this.frameMs = 1000 / Math.max(1, Math.min(30, opts.fps ?? 12));
+    this.frameMs = 1000 / Math.max(1, Math.min(30, opts.fps ?? 30));
     this.canvas = new Canvas(80, 24);
     this.showQueue = opts.showQueue ?? true;
     this.offline = Boolean(opts.offline);
@@ -431,7 +431,14 @@ export class Tui {
       }
     }
     if (!this.busy && !(this.syncing && this.syncBlocking)) await this.poll();
-    this.scene.update(dt, this.probe?.freq ?? null, Boolean(this.probe?.playing));
+    this.scene.update(
+      dt,
+      this.probe?.freq ?? null,
+      Boolean(this.probe?.playing),
+      this.probe?.wave ?? null,
+      this.probe?.left ?? null,
+      this.probe?.right ?? null,
+    );
     this.draw();
   }
 
@@ -466,7 +473,7 @@ export class Tui {
       if (
         p.hasVideo &&
         p.playing &&
-        (!p.freq || p.tapState !== 'running') &&
+        (!p.freq || p.tapState !== 'running' || !p.tapReady) &&
         now - this.lastTapTry > 1000
       ) {
         this.lastTapTry = now;
@@ -1311,7 +1318,10 @@ export class Tui {
         this.toggleOffline();
         break;
       case 'v':
-        this.setStatus(`visualizer: ${this.scene.cycleMode()}`, 'ok');
+        this.setStatus(
+          `visualizer: ${this.scene.cycleMode(key.shift ? -1 : 1)}`,
+          'ok',
+        );
         break;
       default:
         break;

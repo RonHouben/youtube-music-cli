@@ -1,6 +1,7 @@
 /** The TUI stage: static braille cover art plus a live audio visualizer. */
 import { Canvas } from './canvas.js';
 import { BrailleArt, fallbackArt, type ArtGrid } from './art.js';
+import { Dots } from './braille.js';
 import { lerpHex } from './term.js';
 
 export const THEME = {
@@ -25,16 +26,21 @@ export interface Bands {
   energy: number;
 }
 
-export type VisualizerMode = 'bars' | 'mirror' | 'dots';
-
-const MODES: Array<{ id: VisualizerMode; name: string }> = [
+export const MODES = [
   { id: 'bars', name: 'spectrum bars' },
   { id: 'mirror', name: 'mirrored bars' },
   { id: 'dots', name: 'audio dots' },
-];
+  { id: 'scope', name: 'oscilloscope ribbon' },
+  { id: 'radial', name: 'radial spectrum', full: true },
+  { id: 'flow', name: 'flow field' },
+  { id: 'orbit', name: 'orbiting particles', full: true },
+  { id: 'rain', name: 'frequency rain', full: true },
+  { id: 'lissajous', name: 'Lissajous scope', full: true },
+] as const;
+
+export type VisualizerMode = (typeof MODES)[number]['id'];
 
 const BLOCKS = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-const DOT_CHARS = ['·', '•', '*', '+', '∙'];
 const STILL_MS = 500;
 const SCATTER_RADIUS = 5.5;
 const COLOR_HOLD_SECONDS = 6;
@@ -50,7 +56,6 @@ interface Dot {
   vy: number;
   life: number;
   max: number;
-  ch: string;
   color: string;
 }
 
@@ -129,6 +134,26 @@ export class Visualizer {
   private dots: Dot[] = [];
   private spawnAcc = 0;
   private playing = false;
+  private wave: number[] | null = null;
+  private leftCh: number[] | null = null;
+  private rightCh: number[] | null = null;
+  private scopeDots: Dots | null = null;
+  private scopeY = new Float32Array(0);
+  private radialDots: Dots | null = null;
+  private radialR = new Float32Array(0);
+  private radialTarget = new Float32Array(0);
+  private beat = 0;
+  private time = 0;
+  private lastBeat = -1;
+  private energyHistory: number[] = [];
+  private flow: Array<{ x: number; y: number; vx: number; vy: number }> = [];
+  private orbits: Array<{ r: number; phase: number; speed: number; bin: number }> = [];
+  private orbitR = new Float32Array(0);
+  private rain: Array<{ x: number; y: number; speed: number; bin: number; ch: string }> = [];
+  private rainW = 0;
+  private overlayDots: Dots | null = null;
+  private lissX = new Float32Array(0);
+  private lissY = new Float32Array(0);
 
   private palette: Palette = {
     primary: THEME.amber,
@@ -166,15 +191,26 @@ export class Visualizer {
     return MODES[this.modeIndex].name;
   }
 
-  cycleMode(): string {
-    this.modeIndex = (this.modeIndex + 1) % MODES.length;
+  cycleMode(delta = 1): string {
+    this.modeIndex = (this.modeIndex + delta + MODES.length) % MODES.length;
     this.clearMotion();
     return this.modeName;
   }
 
-  update(dt: number, freq: number[] | null, playing: boolean) {
+  update(
+    dt: number,
+    freq: number[] | null,
+    playing: boolean,
+    wave: number[] | null = null,
+    left: number[] | null = null,
+    right: number[] | null = null,
+  ) {
     this.dt = Math.max(0.001, Math.min(0.2, dt));
     this.playing = playing;
+    this.wave = wave;
+    this.leftCh = left;
+    this.rightCh = right;
+    this.time += this.dt;
 
     const n = this.smooth.length;
     if (freq && freq.length) {
@@ -211,6 +247,21 @@ export class Visualizer {
     const speed =
       COLOR_SPEED_MIN + this.intensity * (COLOR_SPEED_MAX - COLOR_SPEED_MIN);
     this.colorPos += (this.dt * speed) / COLOR_HOLD_SECONDS;
+
+    // Beat: an energy spike above the recent average.
+    this.energyHistory.push(this.bands.energy);
+    if (this.energyHistory.length > 43) this.energyHistory.shift();
+    const energyAvg =
+      this.energyHistory.reduce((sum, value) => sum + value, 0) /
+      Math.max(1, this.energyHistory.length);
+    if (
+      this.bands.energy > Math.max(0.045, energyAvg * 1.28) &&
+      this.time - this.lastBeat > 0.18
+    ) {
+      this.beat = 1;
+      this.lastBeat = this.time;
+    }
+    this.beat = Math.max(0, this.beat - this.dt * 3.2);
   }
 
   draw(cv: Canvas, x: number, y: number, w: number, h: number) {
@@ -220,15 +271,42 @@ export class Visualizer {
     this.refreshPalette();
     if (h < 5) return;
 
-    const bandH = Math.max(3, Math.min(12, Math.round(h * 0.3), h - 1));
-    const bandTop = h - bandH;
+    const mode = MODES[this.modeIndex];
+    const full = 'full' in mode && mode.full;
+    const bandH = full ? h : Math.max(3, Math.min(12, Math.round(h * 0.3), h - 1));
+    const bandTop = full ? 0 : h - bandH;
     const layer = this.ensureLayer(w, bandH);
     layer.clear();
 
-    const mode = MODES[this.modeIndex].id;
-    if (mode === 'bars') this.drawBars(layer, w, bandH);
-    else if (mode === 'mirror') this.drawMirror(layer, w, bandH);
-    else this.drawDots(layer, w, bandH);
+    switch (mode.id) {
+      case 'bars':
+        this.drawBars(layer, w, bandH);
+        break;
+      case 'mirror':
+        this.drawMirror(layer, w, bandH);
+        break;
+      case 'dots':
+        this.drawDots(layer, w, bandH);
+        break;
+      case 'scope':
+        this.drawScope(layer, w, bandH);
+        break;
+      case 'radial':
+        this.drawRadial(layer, w, bandH);
+        break;
+      case 'flow':
+        this.drawFlow(layer, w, bandH);
+        break;
+      case 'orbit':
+        this.drawOrbit(layer, w, bandH);
+        break;
+      case 'rain':
+        this.drawRain(layer, w, bandH);
+        break;
+      case 'lissajous':
+        this.drawLissajous(layer, w, bandH);
+        break;
+    }
 
     const pointer = this.pointerInBand(w, h, bandTop);
     this.updateVoxels(w, bandH, bandTop, pointer);
@@ -255,6 +333,19 @@ export class Visualizer {
       this.layer = new Canvas(w, h);
     }
     return this.layer;
+  }
+
+  /**
+   * Shared braille grid for particle overlays. Braille (rather than cell
+   * glyphs) lets `drawVoxels` merge the effect with the artwork underneath
+   * instead of punching black holes through it.
+   */
+  private overlay(w: number, h: number): Dots {
+    if (!this.overlayDots || this.overlayDots.cols !== w || this.overlayDots.rows !== h) {
+      this.overlayDots = new Dots(w, h);
+    }
+    this.overlayDots.clear();
+    return this.overlayDots;
   }
 
   private pointerInBand(w: number, h: number, bandTop: number) {
@@ -336,7 +427,10 @@ export class Visualizer {
         1,
         Math.max(this.smooth[bin], this.smooth[bin + 1] * 0.8) * gain,
       );
-      const level = Math.pow(clamp01(raw), 1.35) * h;
+      const level = Math.min(
+        h,
+        Math.pow(clamp01(raw), 1.35) * h * (1 + this.beat * 0.22),
+      );
       this.peaks[c] = Math.max(this.peaks[c] - this.dt * 2.5, level);
 
       const full = Math.floor(level);
@@ -377,7 +471,10 @@ export class Visualizer {
         1,
         Math.max(this.smooth[bin], this.smooth[bin + 1] * 0.8) * gain,
       );
-      const level = Math.pow(clamp01(raw), 1.35) * h;
+      const level = Math.min(
+        h,
+        Math.pow(clamp01(raw), 1.35) * h * (1 + this.beat * 0.22),
+      );
       const left = Math.floor(mid) - i;
       const right = Math.ceil(mid) + i;
 
@@ -416,16 +513,17 @@ export class Visualizer {
 
   private drawDots(cv: Canvas, w: number, h: number) {
     this.updateDots(w, h);
+    const dots = this.overlay(w, h);
     for (const dot of this.dots) {
-      cv.set(Math.round(dot.x), Math.round(dot.y), dot.ch, {
-        fg: dot.color,
-        dim: dot.life < dot.max * 0.35,
-      });
+      const style = { fg: dot.color, dim: dot.life < dot.max * 0.35 };
+      dots.disc(dot.x * 2, dot.y * 4, 0.8, style);
     }
+    dots.drawTo(cv, 0, 0);
   }
 
   private updateDots(w: number, h: number) {
-    const rate = (this.playing ? 3 : 0.8) + this.bands.energy * 28 + this.bands.bass * 10;
+    const rate =
+      (this.playing ? 3 : 0.8) + this.bands.energy * 28 + this.bands.bass * 10 + this.beat * 16;
     this.spawnAcc += rate * this.dt;
     while (this.spawnAcc >= 1 && this.dots.length < 100) {
       this.spawnAcc -= 1;
@@ -437,7 +535,6 @@ export class Visualizer {
         vy: -(2 + Math.random() * 8),
         life,
         max: life,
-        ch: DOT_CHARS[Math.floor(Math.random() * DOT_CHARS.length)],
         color:
           Math.random() < 0.5
             ? this.palette.primary
@@ -459,6 +556,349 @@ export class Visualizer {
       kept.push(dot);
     }
     this.dots = kept;
+  }
+
+  /** Normalized spectrum level at position `t` (0..1), interpolated between bins. */
+  private levelAt(gain: number, t: number, bins = 64): number {
+    const x = clamp01(t) * (bins - 1);
+    const i = Math.min(bins - 1, Math.floor(x));
+    const j = Math.min(bins - 1, i + 1);
+    const f = x - i;
+    const a = this.smooth[i] ?? 0;
+    const b = this.smooth[j] ?? 0;
+    return clamp01((a + (b - a) * f) * gain);
+  }
+
+  /** Near-white highlight tinted by the cover palette: high contrast on art. */
+  private scopeColor(): string {
+    return lerpHex(this.palette.bright, '#ffffff', 0.55);
+  }
+
+  private drawScope(cv: Canvas, w: number, h: number) {
+    const mid = (h - 1) / 2;
+    if (!this.scopeDots || this.scopeDots.cols !== w || this.scopeDots.rows !== h) {
+      this.scopeDots = new Dots(w, h);
+      this.scopeY = new Float32Array(w);
+      this.scopeY.fill(mid);
+    }
+
+    const dots = this.scopeDots;
+    dots.clear();
+
+    const midDot = mid * 4 + 2;
+    const wave = this.wave;
+    if (!wave || wave.length < 2) {
+      dots.line(0, midDot, (w - 1) * 2, midDot);
+      dots.drawTo(cv, 0, 0, { fg: this.scopeColor(), bold: true });
+      return;
+    }
+
+    const smoothAt = (index: number) => {
+      const a = wave[Math.max(0, index - 1)] ?? 128;
+      const b = wave[Math.min(wave.length - 1, index)] ?? 128;
+      const c = wave[Math.min(wave.length - 1, index + 1)] ?? 128;
+      return (a + 2 * b + c) / 4;
+    };
+    const k = Math.min(0.6, Math.max(0.15, this.dt * 6));
+    const gain = (mid - 0.25) * (0.92 + this.beat * 0.08);
+    let prevX = 1;
+    let prevY = midDot;
+
+    for (let x = 0; x < w; x++) {
+      const position = (x / Math.max(1, w - 1)) * (wave.length - 1);
+      const index = Math.floor(position);
+      const next = Math.min(wave.length - 1, index + 1);
+      const fraction = position - index;
+      const sample = smoothAt(index) * (1 - fraction) + smoothAt(next) * fraction;
+      const value = (sample - 128) / 128;
+      const target = Math.max(0, Math.min(h - 1, mid - value * gain));
+      this.scopeY[x] += (target - this.scopeY[x]) * k;
+
+      const dx = x * 2 + 1;
+      const dy = this.scopeY[x] * 4 + 2;
+      dots.line(prevX, prevY, dx, dy);
+      prevX = dx;
+      prevY = dy;
+    }
+
+    dots.drawTo(cv, 0, 0, { fg: this.scopeColor(), bold: true });
+  }
+
+  private radialColor(): string {
+    return lerpHex(this.palette.bright, '#ffffff', 0.7);
+  }
+
+  private drawRadial(cv: Canvas, w: number, h: number) {
+    const cx = (w - 1) / 2;
+    const cy = (h - 1) / 2;
+    const base = Math.min(w * 0.34, h * 0.6);
+    const amplitude = base * 0.55;
+    const points = Math.max(96, Math.min(360, Math.round(w * 2.4)));
+
+    if (
+      !this.radialDots ||
+      this.radialDots.cols !== w ||
+      this.radialDots.rows !== h ||
+      this.radialR.length !== points
+    ) {
+      this.radialDots = new Dots(w, h);
+      this.radialR = new Float32Array(points);
+      this.radialR.fill(base);
+      this.radialTarget = new Float32Array(points);
+    }
+
+    const dots = this.radialDots;
+    dots.clear();
+    const bins = 64;
+    const gain = this.gain(bins);
+    const k = Math.min(0.5, Math.max(0.12, this.dt * 5));
+
+    // Smooth the ring spatially first so 64 FFT bins become a flowing curve
+    // instead of 64 visible flats.
+    for (let i = 0; i < points; i++) {
+      const level = this.levelAt(gain, i / points, bins);
+      this.radialTarget[i] = base + Math.pow(level, 0.85) * amplitude;
+    }
+    for (let i = 0; i < points; i++) {
+      const prev = this.radialTarget[(i - 1 + points) % points];
+      const next = this.radialTarget[(i + 1) % points];
+      this.radialTarget[i] =
+        prev * 0.25 + this.radialTarget[i] * 0.5 + next * 0.25;
+    }
+
+    let firstX = 0;
+    let firstY = 0;
+    let prevX = 0;
+    let prevY = 0;
+
+    for (let i = 0; i < points; i++) {
+      const angle = (i / points) * Math.PI * 2;
+      const target = this.radialTarget[i] + this.beat * base * 0.05;
+      this.radialR[i] += (target - this.radialR[i]) * k;
+
+      const x = cx + Math.cos(angle) * this.radialR[i];
+      const y = cy + Math.sin(angle) * this.radialR[i] * 0.5;
+      const dx = x * 2 + 1;
+      const dy = y * 4 + 2;
+      if (i === 0) {
+        firstX = dx;
+        firstY = dy;
+      } else {
+        dots.line(prevX, prevY, dx, dy);
+      }
+      prevX = dx;
+      prevY = dy;
+    }
+
+    dots.line(prevX, prevY, firstX, firstY);
+    dots.drawTo(cv, 0, 0, { fg: this.radialColor(), bold: true });
+  }
+
+  private drawFlow(cv: Canvas, w: number, h: number) {
+    if (this.flow.length !== 90) {
+      this.flow = Array.from({ length: 90 }, () => ({
+        x: Math.random() * w,
+        y: Math.random() * h,
+        vx: (Math.random() - 0.5) * 2,
+        vy: (Math.random() - 0.5) * 2,
+      }));
+    }
+
+    const dots = this.overlay(w, h);
+    const force = 2 + this.bands.energy * 22 + this.beat * 6;
+    for (const p of this.flow) {
+      const angle =
+        Math.sin(p.y * 0.18 + this.time * 0.7) +
+        Math.cos(p.x * 0.11 - this.time * 0.5) +
+        (this.bands.mid - 0.2) * 2;
+      p.vx += Math.cos(angle) * force * this.dt * 0.3;
+      p.vy += Math.sin(angle) * force * this.dt * 0.3;
+      p.vx *= Math.pow(0.95, this.dt * 60);
+      p.vy *= Math.pow(0.95, this.dt * 60);
+      p.x += p.vx * this.dt * 1.5;
+      p.y += p.vy * this.dt * 1.5;
+      p.x = ((p.x % w) + w) % w;
+      p.y = ((p.y % h) + h) % h;
+
+      const speed = Math.hypot(p.vx, p.vy);
+      const x = p.x * 2;
+      const y = p.y * 4;
+      dots.set(x, y, {
+        fg: speed > 2.5 ? this.palette.bright : this.palette.primary,
+        dim: speed < 0.8,
+      });
+      // A faint sub-dot behind fast particles reads as a short motion trail.
+      if (speed > 1.6) {
+        dots.set(x - p.vx * 0.6, y - p.vy * 1.2, {
+          fg: this.palette.dim,
+          dim: true,
+        });
+      }
+    }
+    dots.drawTo(cv, 0, 0);
+  }
+
+  private drawOrbit(cv: Canvas, w: number, h: number) {
+    if (!this.orbits.length) {
+      this.orbits = [0.22, 0.32, 0.42, 0.52, 0.62, 0.72].map((r, i) => ({
+        r,
+        phase: Math.random() * Math.PI * 2,
+        speed: 0.25 + i * 0.08,
+        bin: 4 + i * 8,
+      }));
+      this.orbitR = new Float32Array(this.orbits.length);
+      this.orbitR.fill(Number.NaN);
+    }
+    if (this.orbitR.length !== this.orbits.length) {
+      this.orbitR = new Float32Array(this.orbits.length);
+      this.orbitR.fill(Number.NaN);
+    }
+
+    const cx = (w * 2 - 1) / 2;
+    const cy = (h * 4 - 1) / 2;
+    const radius = Math.min(w * 0.46, h * 0.95) * 2;
+    const dots = this.overlay(w, h);
+    const k = Math.min(0.5, Math.max(0.1, this.dt * 4));
+
+    for (let o = 0; o < this.orbits.length; o++) {
+      const orbit = this.orbits[o];
+      orbit.phase += orbit.speed * this.dt * (0.5 + this.bands.energy * 2 + this.beat * 0.2);
+      const level = clamp01((this.smooth[orbit.bin] ?? 0) / 255) * 2;
+      const target = radius * (orbit.r + level * 0.05 + this.beat * 0.02);
+      const prev = this.orbitR[o];
+      const r = Number.isNaN(prev) ? target : prev + (target - prev) * k;
+      this.orbitR[o] = r;
+
+      dots.arc(cx, cy, r, 0, Math.PI * 2, {
+        fg: this.palette.dim,
+        dim: true,
+      });
+      for (let i = 0; i < 3; i++) {
+        const angle = orbit.phase + (i * Math.PI * 2) / 3;
+        dots.disc(cx + Math.cos(angle) * r, cy + Math.sin(angle) * r, i === 0 ? 1.3 : 0.7, {
+          fg: i === 0 ? this.palette.bright : this.palette.primary,
+          dim: i > 0,
+        });
+      }
+    }
+    dots.drawTo(cv, 0, 0);
+  }
+
+  private drawRain(cv: Canvas, w: number, h: number) {
+    if (!this.rain.length || this.rainW !== w) {
+      this.rainW = w;
+      this.rain = [];
+      const columns = Math.max(8, Math.floor(w / 2));
+      for (let i = 0; i < columns; i++) {
+        this.rain.push({
+          x: Math.floor(((i + 0.5) * w) / columns),
+          y: Math.random() * h,
+          speed: 1 + Math.random() * 2,
+          bin: 0,
+          ch: '·',
+        });
+      }
+    }
+
+    const bins = Math.min(64, this.smooth.length);
+    const dots = this.overlay(w, h);
+    const k = Math.min(0.6, Math.max(0.1, this.dt * 6));
+    for (const drop of this.rain) {
+      const t = drop.x / Math.max(1, w - 1);
+      drop.bin = Math.min(bins - 1, Math.floor(t * (bins - 1)));
+      const level = clamp01((this.smooth[drop.bin] ?? 0) / 255) * 2;
+      const target = 2 + level * 14 + this.beat * 3;
+      drop.speed += (target - drop.speed) * k;
+      drop.y += drop.speed * this.dt;
+      if (drop.y > h) drop.y = -Math.random() * h * 0.5;
+
+      const head = Math.round(drop.y);
+      for (let i = 0; i < 6; i++) {
+        const y = head - i;
+        if (y < 0 || y >= h) continue;
+        dots.set(drop.x * 2, y * 4 + 2, {
+          fg: lerpHex(
+            this.palette.dim,
+            this.palette.bright,
+            clamp01(level * (1 - i / 6)),
+          ),
+          dim: i > 0,
+        });
+      }
+      if (head >= 0 && head < h) {
+        dots.disc(drop.x * 2, head * 4 + 2, level > 0.3 ? 0.8 : 0.4, {
+          fg: lerpHex(this.palette.dim, this.palette.bright, clamp01(level)),
+        });
+      }
+    }
+    dots.drawTo(cv, 0, 0);
+  }
+
+  private drawLissajous(cv: Canvas, w: number, h: number) {
+    const plotH = Math.max(6, Math.min(h - 2, 30));
+    const plotW = Math.max(8, Math.min(w - 2, plotH * 2));
+    const x0 = Math.floor((w - plotW) / 2);
+    const y0 = Math.floor((h - plotH) / 2);
+    const dots = this.overlay(w, h);
+    const faint = { fg: this.palette.dim, dim: true };
+
+    const bx0 = x0 * 2;
+    const bx1 = (x0 + plotW - 1) * 2 + 1;
+    const by0 = y0 * 4;
+    const by1 = (y0 + plotH - 1) * 4 + 3;
+    dots.line(bx0, by0, bx1, by0, faint);
+    dots.line(bx0, by1, bx1, by1, faint);
+    dots.line(bx0, by0, bx0, by1, faint);
+    dots.line(bx1, by0, bx1, by1, faint);
+
+    const left = this.leftCh ?? this.wave;
+    const right = this.rightCh ?? this.wave;
+    const cx = (x0 + plotW / 2) * 2;
+    const cy = (y0 + plotH / 2) * 4;
+    if (!left || !right || left.length < 2) {
+      dots.set(cx, cy, { fg: this.palette.bright });
+      dots.drawTo(cv, 0, 0);
+      return;
+    }
+
+    const count = Math.min(left.length, right.length);
+    const sx = (plotW / 2) * 0.85 * 2;
+    const sy = (plotH / 2) * 0.85 * 4;
+    const ease = Math.min(0.55, Math.max(0.12, this.dt * 6));
+    if (this.lissX.length !== count) {
+      this.lissX = new Float32Array(count);
+      this.lissY = new Float32Array(count);
+      this.lissX.fill(Number.NaN);
+      this.lissY.fill(Number.NaN);
+    }
+
+    let px: number | null = null;
+    let py: number | null = null;
+    for (let i = 0; i < count; i++) {
+      const l = ((left[i] ?? 128) - 128) / 128;
+      const r = ((right[i] ?? 128) - 128) / 128;
+      const tx = cx + l * sx;
+      const ty = cy - r * sy;
+      if (Number.isNaN(this.lissX[i])) {
+        this.lissX[i] = tx;
+        this.lissY[i] = ty;
+      } else {
+        this.lissX[i] += (tx - this.lissX[i]) * ease;
+        this.lissY[i] += (ty - this.lissY[i]) * ease;
+      }
+      const x = this.lissX[i];
+      const y = this.lissY[i];
+      if (px !== null && py !== null) {
+        dots.line(px, py, x, y, { fg: this.palette.primary, dim: true });
+      }
+      px = x;
+      py = y;
+    }
+
+    if (px !== null && py !== null) {
+      dots.disc(px, py, 0.8, { fg: this.palette.bright });
+    }
+    dots.drawTo(cv, 0, 0);
   }
 
   private updateVoxels(
@@ -541,8 +981,35 @@ export class Visualizer {
         const sx = x + cx + Math.round(this.voxX[i]);
         const sy = y + bandTop + cy + Math.round(this.voxY[i]);
         if (sx < x || sx >= x + w || sy < y || sy >= y + h) continue;
-        cv.set(sx, sy, cell.ch, cell.style);
+
+        // Braille overlays keep the artwork's dots instead of punching a
+        // black cell through it. Blend the line colour with the art colour so
+        // dense art cells do not flash as solid line-coloured blocks.
+        const art = cv.cells[sy * cv.w + sx];
+        const artCh = art?.ch;
+        if (isBraille(cell.ch) && isBraille(artCh)) {
+          const ch = String.fromCharCode(
+            0x2800 |
+              ((artCh.charCodeAt(0) - 0x2800) |
+                (cell.ch.charCodeAt(0) - 0x2800)),
+          );
+          const line = cell.style?.fg;
+          const base = art?.style?.fg;
+          const style =
+            line && base
+              ? { ...cell.style, fg: lerpHex(base, line, 0.82) }
+              : cell.style;
+          cv.set(sx, sy, ch, style);
+        } else {
+          cv.set(sx, sy, cell.ch, cell.style);
+        }
       }
     }
   }
+}
+
+function isBraille(ch: string | undefined): ch is string {
+  if (!ch || ch.length !== 1) return false;
+  const code = ch.charCodeAt(0);
+  return code >= 0x2800 && code <= 0x28ff;
 }

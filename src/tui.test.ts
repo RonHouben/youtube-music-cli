@@ -4,7 +4,7 @@ import { Canvas } from './tui/canvas.js';
 import { Dots } from './tui/braille.js';
 import { BrailleArt, gridFromPixels } from './tui/art.js';
 import { createMouseFilter } from './tui/mouse.js';
-import { Visualizer } from './tui/scene.js';
+import { MODES, Visualizer } from './tui/scene.js';
 import {
   clampQueueSelection,
   moveQueueSelection,
@@ -193,7 +193,13 @@ test('mouse scatter pushes visualizer voxels above the band', () => {
 test('visualizer cycles audio styles and reacts to the pointer', () => {
   const scene = new Visualizer();
   const freq = new Array(128).fill(0).map((_, i) => Math.max(0, 140 - i));
-  for (let i = 0; i < 20; i++) scene.update(0.05, freq, true);
+  const wave = new Array(128)
+    .fill(0)
+    .map((_, i) => Math.round(128 + Math.sin(i / 6) * 90));
+  const right = new Array(128)
+    .fill(0)
+    .map((_, i) => Math.round(128 + Math.sin(i / 4) * 70));
+  for (let i = 0; i < 20; i++) scene.update(0.05, freq, true, wave, wave, right);
 
   const render = () => {
     const cv = new Canvas(60, 24);
@@ -201,18 +207,76 @@ test('visualizer cycles audio styles and reacts to the pointer', () => {
     return cv.render(null, 'none').lines.join('\n');
   };
 
-  const names = new Set<string>();
-  for (let i = 0; i < 3; i++) {
-    names.add(scene.cycleMode());
-    scene.update(0.05, freq, true);
-    assert.ok(render().length > 0);
-  }
-  assert.equal(names.size, 3);
-
+  // Pointer scatter is easiest to see in the default bars mode.
   const before = render();
   scene.setPointer(30, 22);
+  scene.update(0.05, freq, true, wave, wave, right);
   const after = render();
   assert.notEqual(after, before);
+
+  const names = new Set<string>([scene.modeName]);
+  for (let i = 0; i < MODES.length; i++) {
+    names.add(scene.cycleMode());
+    scene.update(0.05, freq, true, wave, wave, right);
+    assert.ok(render().length > 0);
+  }
+  assert.equal(names.size, MODES.length);
+});
+
+test('every visualizer style paints over a blank cover', () => {
+  const scene = new Visualizer();
+  scene.setGrid({ cols: 1, rows: 1, cells: [{ ch: ' ', fg: '#000000' }] });
+  const freq = new Array(128).fill(0).map((_, i) => Math.max(0, 180 - i));
+  const wave = new Array(128)
+    .fill(0)
+    .map((_, i) => Math.round(128 + Math.sin(i / 5) * 80));
+
+  for (let m = 0; m < MODES.length; m++) {
+    if (m > 0) scene.cycleMode();
+    for (let i = 0; i < 6; i++) scene.update(0.05, freq, true, wave, wave, wave);
+    const cv = new Canvas(60, 24);
+    for (let i = 0; i < 5; i++) scene.draw(cv, 0, 0, 60, 24);
+    const painted = cv.cells.filter((cell) => cell.ch !== ' ' && cell.ch !== '').length;
+    assert.ok(painted > 0, `${MODES[m].name} should paint`);
+  }
+});
+
+test('braille visualizers keep the artwork visible behind them', () => {
+  const scene = new Visualizer();
+  const cols = 40;
+  const rows = 20;
+  // White pixels saturate every braille sub-dot, so any cell the art covers
+  // starts as a full ⣿ glyph.
+  const cells = Array.from({ length: cols * rows }, () => ({ ch: '#', fg: '#ffffff' }));
+  scene.setGrid({ cols, rows, cells });
+
+  const freq = new Array(128).fill(0).map((_, i) => Math.max(0, 180 - i));
+  const wave = new Array(128)
+    .fill(0)
+    .map((_, i) => Math.round(128 + Math.sin(i / 5) * 80));
+
+  for (let m = 0; m < MODES.length; m++) {
+    if (m > 0) scene.cycleMode();
+    const mode = MODES[m];
+    // Solid block bars intentionally cover the band they occupy.
+    if (mode.id === 'bars' || mode.id === 'mirror') continue;
+
+    for (let i = 0; i < 6; i++) scene.update(0.05, freq, true, wave, wave, wave);
+    const cv = new Canvas(80, 30);
+    for (let i = 0; i < 4; i++) scene.draw(cv, 0, 0, 80, 30);
+
+    // The art is 60x30 centred in the stage. Every cell it covers must keep
+    // all eight dots: overlays may add dots or recolour, never erase.
+    for (let y = 0; y < 30; y++) {
+      for (let x = 10; x < 70; x++) {
+        assert.equal(
+          cv.cells[y * 80 + x].ch,
+          '⣿',
+          `${mode.name} erased the art at ${x},${y}`,
+        );
+      }
+    }
+  }
 });
 
 test('visualizer palette follows the artwork dominant colour', () => {

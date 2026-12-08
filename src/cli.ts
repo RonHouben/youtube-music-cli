@@ -208,7 +208,7 @@ program
 program
   .command('tui')
   .description('full-screen player with braille artwork and a live audio visualizer')
-  .option('--fps <n>', 'frames per second', '12')
+  .option('--fps <n>', 'frames per second', '30')
   .option('--no-queue', 'hide the queue pane')
   .option('--sync', "force a Chrome download import in the background")
   .option('--no-sync', "don't check for or import Chrome downloads")
@@ -216,7 +216,7 @@ program
     try {
       const fps = Number(opts.fps);
       await runTui(client, {
-        fps: Number.isFinite(fps) ? fps : 12,
+        fps: Number.isFinite(fps) ? fps : 30,
         showQueue: opts.queue,
         offline: offlineMode(),
         sync: opts.sync,

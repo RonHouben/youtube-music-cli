@@ -19,6 +19,8 @@ export interface PlayerProbe {
   state: number | null;
   /** AudioContext state behind the visualizer tap, when installed. */
   tapState: string | null;
+  /** True when the tap provides waveform and stereo buffers too. */
+  tapReady: boolean;
   /** Precise media position in seconds. */
   t: number | null;
   /** Media duration; null for live/unknown. */
@@ -27,6 +29,11 @@ export interface PlayerProbe {
   hasVideo: boolean;
   /** 0-255 FFT magnitudes (128 bins) when the tap is live, else null. */
   freq: number[] | null;
+  /** Time-domain samples (0-255, 128 values) for waveform modes. */
+  wave: number[] | null;
+  /** Separate left/right time-domain samples for the Lissajous scope. */
+  left: number[] | null;
+  right: number[] | null;
   shuffle: string | null;
   repeat: string | null;
   /** Cover-art URL currently shown by the player bar, if any. */
@@ -57,13 +64,24 @@ const PROBE = `(()=>{
   let state=null;
   try{const pl=document.querySelector('ytmusic-player');if(pl&&pl.getPlayer)state=pl.getPlayer().getPlayerState()}catch(e){}
   let freq=null;
+  let wave=null;
+  let left=null;
+  let right=null;
   let tapState=null;
+  let tapReady=false;
+  const down=(buf)=>{const out=[];for(let i=0;i<buf.length;i+=2)out.push(buf[i]);return out};
   try{
     const s=window.__ytmVis;
     if(s&&s.ctx) tapState=s.ctx.state;
+    if(s) tapReady=!!(s.wbuf&&s.lan&&s.ran);
     // The player bar and the media element can run on different clocks, so
     // never gate the analyser on them matching; just use the attached element.
-    if(s&&s.an&&s.el===v&&v&&!v.paused){s.an.getByteFrequencyData(s.buf);freq=Array.from(s.buf)}
+    if(s&&s.an&&s.el===v&&v&&!v.paused){
+      s.an.getByteFrequencyData(s.buf);freq=Array.from(s.buf);
+      if(s.wbuf){s.an.getByteTimeDomainData(s.wbuf);wave=down(s.wbuf)}
+      if(s.lan&&s.lbuf){s.lan.getByteTimeDomainData(s.lbuf);left=down(s.lbuf)}
+      if(s.ran&&s.rbuf){s.ran.getByteTimeDomainData(s.rbuf);right=down(s.rbuf)}
+    }
   }catch(e){}
   let buffered=null;
   try{
@@ -73,7 +91,7 @@ const PROBE = `(()=>{
     title:text('.title'), byline:text('.byline'), time:tm,
     playing:has('Pause'), liked:has('Unlike'),
     muted:v?v.muted:false,
-    barT, barD, state, tapState,
+    barT, barD, state, tapState, tapReady, wave, left, right,
     t:v?Math.round(v.currentTime*100)/100:null,
     d:v&&isFinite(v.duration)?v.duration:null,
     paused:v?v.paused:null, hasVideo:!!v,
@@ -176,14 +194,34 @@ const INSTALL = `(async()=>{
       s.an.fftSize=256;
       s.an.smoothingTimeConstant=0.75;
       s.buf=new Uint8Array(s.an.frequencyBinCount);
+      s.wbuf=new Uint8Array(s.an.fftSize);
       s.el=null;
+      s.split=null; s.splitReady=false;
+      s.lan=null; s.ran=null; s.lbuf=null; s.rbuf=null; s.splitSrc=null;
     }
+    if(!s.wbuf) s.wbuf=new Uint8Array(s.an.fftSize);
     if(s.el!==v){
       if(s.src){try{s.src.disconnect()}catch(e){}}
       s.src=s.ctx.createMediaElementSource(v);
       s.src.connect(s.an);
       s.an.connect(s.ctx.destination);
       s.el=v;
+    }
+    if(!s.split||!s.lan||!s.ran){
+      s.split=s.ctx.createChannelSplitter(2);
+      s.lan=s.ctx.createAnalyser(); s.lan.fftSize=256; s.lan.smoothingTimeConstant=0.6;
+      s.ran=s.ctx.createAnalyser(); s.ran.fftSize=256; s.ran.smoothingTimeConstant=0.6;
+      s.lbuf=new Uint8Array(s.lan.fftSize);
+      s.rbuf=new Uint8Array(s.ran.fftSize);
+      s.splitReady=false;
+    }
+    if(!s.splitReady){
+      try{s.split.connect(s.lan,0);s.split.connect(s.ran,1)}catch(e){}
+      s.splitReady=true;
+    }
+    if(s.splitSrc!==s.src){
+      try{s.src.connect(s.split)}catch(e){}
+      s.splitSrc=s.src;
     }
     if(s.ctx.state==='suspended') await s.ctx.resume().catch(()=>{});
     return {ok:true,state:s.ctx.state};

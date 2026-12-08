@@ -151,15 +151,20 @@ Errors follow the same rule: exit code 1 plus `{ "error": "…" }` on stderr
 `ytm tui` takes over the terminal with a full-screen player: the current track
 and progress across the top, the player queue down the right, and a stage in the
 middle — the current cover art rendered as static coloured braille dots, with a
-live audio visualizer drawn directly over the lower part of the artwork. There
-is no separate background panel, so the cover shows through the gaps. Press `v`
-to cycle the three styles: spectrum bars, mirrored bars and audio dots. The
-visualizer cycles through the cover's most prominent colours — a coloured accent
-wins over a white or black background — with a lightness that keeps the glyphs
-legible against the artwork. Loud passages speed up the cycle and widen the
-cross-fade, so intense sections mix colours almost continuously. Moving the
-mouse through it scatters the visualizer's glyph cells and they spring back; the
-artwork underneath stays still. Braille gives the highest
+live audio visualizer composited over the artwork. There is no separate
+background panel, and the overlays merge with the cover's braille dots, so the
+art shows through the effects instead of being replaced by black cells. Press
+`v` to cycle nine styles — spectrum bars, mirrored bars, audio dots,
+oscilloscope ribbon, radial spectrum, flow field, orbiting particles, frequency
+rain and Lissajous scope — and `shift+v` to go back. The oscilloscope and
+Lissajous modes read the time-domain signal, with the Lissajous figure using the
+left and right channels separately.
+The visualizer cycles through the cover's most prominent colours — a coloured
+accent wins over a white or black background — with a lightness that keeps the
+glyphs legible against the artwork. Loud passages and beats speed up the colour
+cycle and drive the effects; intense sections mix colours almost continuously.
+Moving the mouse through it scatters the visualizer's glyph cells and they
+spring back; the artwork underneath stays still. Braille gives the highest
 spatial resolution the terminal cell grid can offer: 2×4 dots per cell, about
 25,000 dot samples in a typical stage. Colour follows `COLORTERM`/`TERM`
 (truecolor, 256 or 16 colours; `NO_COLOR` disables it).
@@ -171,8 +176,8 @@ hover the queue pane and use the mouse wheel or trackpad to scroll it; scrolling
 back to the current row resumes following playback.
 
 ```bash
-ytm tui                # 12 fps
-ytm tui --fps 20       # smoother
+ytm tui                # 30 fps
+ytm tui --fps 12       # lighter on the CPU
 ytm tui --no-queue     # single-pane layout
 ytm tui --sync         # force a background Chrome download sync
 ytm tui --no-sync      # skip the startup download check
@@ -196,7 +201,7 @@ turns the check off.
 | `enter` | play the selected queue item |
 | `/` | search the catalog, your library and downloads |
 | `o` | toggle offline mode (only downloaded tracks) |
-| `v` | cycle the three audio-visualizer styles |
+| `v` / `shift+v` | next / previous visualizer style |
 | `q` | quit |
 
 Press `/` for a live search: results appear as you type, in one relevance-ranked
