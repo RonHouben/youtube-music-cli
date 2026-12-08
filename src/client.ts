@@ -573,8 +573,28 @@ end tell`;
     duration: number | null;
     playing: boolean;
   }> {
-    const target = Math.max(0, seconds);
-    const state = await this.tab.js<{
+    const target = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
+    // The player's own API is authoritative. The <video> element can belong to
+    // a preload/ad stream and drift far from the track the player bar shows.
+    const state = await this.tab
+      .js<{
+        position: number;
+        duration: number | null;
+        playing: boolean;
+      } | null>(
+        `(()=>{const pl=document.querySelector('ytmusic-player');` +
+          `const p=pl&&pl.getPlayer&&pl.getPlayer();` +
+          `if(!p||typeof p.seekTo!=='function') return null;` +
+          `const d=p.getDuration(); const duration=isFinite(d)&&d>0?d:null;` +
+          `const t=duration===null?${target}:Math.min(${target},Math.max(0,duration-0.25));` +
+          `p.seekTo(t); const s=p.getPlayerState();` +
+          `return {position:t,duration,playing:s===1||s===3};})()`,
+      )
+      .catch(() => null);
+    if (state) return state;
+
+    // Older players without the JS API: seek the media element directly.
+    const fallback = await this.tab.js<{
       position: number;
       duration: number | null;
       playing: boolean;
@@ -584,8 +604,8 @@ end tell`;
         `v.currentTime=d===null?${target}:Math.min(${target},Math.max(0,d-0.25));` +
         `return {position:v.currentTime,duration:d,playing:!v.paused};})()`,
     );
-    if (!state) throw new Error('Nothing loaded to seek in');
-    return state;
+    if (!fallback) throw new Error('Nothing loaded to seek in');
+    return fallback;
   }
 
   async shuffle(on = true): Promise<boolean> {

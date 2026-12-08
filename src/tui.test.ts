@@ -10,6 +10,7 @@ import {
   moveQueueSelection,
   nextDownloaded,
   queueStartIndex,
+  seekPosition,
 } from './tui/app.js';
 import {
   detectColorMode,
@@ -424,6 +425,14 @@ test('offline skipping lands on the next downloaded queue row', () => {
   assert.equal(nextDownloaded(items, 3, 1, has), null);
   assert.equal(nextDownloaded(items, 0, -1, has), null);
   assert.equal(nextDownloaded(items, 0, 1, () => false), null);
+});
+
+test('relative seeks clamp to the track', () => {
+  assert.equal(seekPosition(10, 5, 100), 15);
+  assert.equal(seekPosition(2, -5, 100), 0);
+  assert.equal(seekPosition(99, 5, 100), 99.75);
+  assert.equal(seekPosition(10, 5, null), 15);
+  assert.equal(seekPosition(10, 5, 0.1), 0);
 });
 
 test('queue hides rows that have already played', () => {

@@ -114,6 +114,16 @@ export function moveQueueSelection(
   return Math.max(start, Math.min(items.length - 1, selected + delta));
 }
 
+/** Clamp a relative seek to the track, leaving a little room at the end. */
+export function seekPosition(
+  elapsed: number,
+  delta: number,
+  duration: number | null,
+): number {
+  const target = Math.max(0, elapsed + delta);
+  return duration === null ? target : Math.min(target, Math.max(0, duration - 0.25));
+}
+
 /** Position of the next row in `delta` direction whose track is stored offline. */
 export function nextDownloaded(
   items: Array<{ videoId: string | null }>,
@@ -204,6 +214,11 @@ export class Tui {
   private timer: NodeJS.Timeout | null = null;
   private lastQueueAt = 0;
   private lastWheelAt = 0;
+  private seekQueue = 0;
+  private seekRunning = false;
+  /** Last requested position, kept until the player bar catches up. */
+  private seekAnchor: number | null = null;
+  private seekAnchorAt = 0;
   private lastFrame = 0;
   private lastTapTry = 0;
   private baseT: number | null = null;
@@ -396,7 +411,15 @@ export class Tui {
         this.lastBarT = p.barT;
         this.lastBarAt = now;
       }
-      if (p.barT !== null && p.barT !== this.baseT) {
+      if (this.seekAnchor !== null && p.barT !== null) {
+        // Drop the optimistic clock once the bar agrees or the seek went stale.
+        if (Math.abs(p.barT - this.seekAnchor) <= 1.5 || now - this.seekAnchorAt > 1500) {
+          this.seekAnchor = null;
+        }
+      }
+      // While a seek settles the bar can still show the old position; keep the
+      // optimistic clock we set on the key press until it catches up.
+      if (p.barT !== null && p.barT !== this.baseT && this.seekAnchor === null) {
         this.baseT = p.barT;
         this.baseAt = now;
       }
@@ -405,6 +428,7 @@ export class Tui {
       if (p.title && p.title !== this.lastTitle) {
         if (this.lastTitle !== null) this.scene.reset();
         this.lastTitle = p.title;
+        this.seekAnchor = null;
       }
       if (p.hasVideo && p.aligned && !p.freq && now - this.lastTapTry > 3000) {
         this.lastTapTry = now;
@@ -1113,8 +1137,41 @@ export class Tui {
 
   private seekBy(delta: number) {
     if (this.duration == null) return;
-    const target = Math.max(0, Math.min(this.duration, this.elapsed + delta));
-    void this.action(`seek ${delta > 0 ? '+' : ''}${delta}s`, () => this.client.seek(target));
+    // Accumulate presses while a seek is in flight instead of dropping them.
+    this.seekQueue += delta;
+    if (!this.seekRunning) void this.applySeekQueue();
+  }
+
+  private async applySeekQueue() {
+    if (this.seekRunning) return;
+    this.seekRunning = true;
+    try {
+      while (this.seekQueue !== 0) {
+        const step = this.seekQueue;
+        this.seekQueue = 0;
+        const duration = this.duration;
+        if (duration == null) break;
+        const base =
+          this.seekAnchor !== null && Date.now() - this.seekAnchorAt < 1500
+            ? this.seekAnchor
+            : this.elapsed;
+        const target = seekPosition(base, step, duration);
+        this.seekAnchor = target;
+        this.seekAnchorAt = Date.now();
+        // Move the displayed clock immediately; the player bar follows.
+        this.baseT = target;
+        this.baseAt = Date.now();
+        await this.client.seek(target);
+        this.setStatus(`seek ${step > 0 ? '+' : ''}${step}s`, 'ok');
+      }
+      this.probe = await probePlayer(this.client.tab).catch(() => this.probe);
+    } catch (e) {
+      this.seekAnchor = null;
+      this.setStatus(e instanceof Error ? e.message : String(e), 'alert');
+    } finally {
+      this.seekRunning = false;
+      if (this.seekQueue !== 0) void this.applySeekQueue();
+    }
   }
 
   private move(delta: number) {
@@ -1168,12 +1225,12 @@ export class Tui {
     const total = this.duration;
     const dur = total ? `${clock(this.elapsed)} / ${clock(total)}` : p?.time ?? '';
     const right = `${icon} ${dur}`.trim();
-    const rightX = w - textWidth(right) - 1;
-    // A filled mode pill next to the clock: always visible, not another dim badge.
+    // A filled mode pill after the clock: always visible, not another dim badge.
     const mode = this.offline ? ' OFFLINE ' : ' ONLINE ';
     const modeColor = this.offline ? THEME.alert : THEME.ok;
-    const modeX = rightX - textWidth(mode) - 1;
-    const titleMax = Math.max(8, modeX - 4);
+    const modeX = w - textWidth(mode) - 1;
+    const rightX = modeX - textWidth(right) - 1;
+    const titleMax = Math.max(8, rightX - 4);
 
     this.canvas.text(0, 0, ' ♪ ', fg(THEME.violet, { bold: true }));
     this.canvas.text(3, 0, truncate(title, titleMax), fg(THEME.amberBright, { bold: true }));

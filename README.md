@@ -321,8 +321,8 @@ Without `--offline`, `ytm play` keeps a copy of the track it is about to play
 string. Playback still starts when that best-effort download does not.
 
 The TUI starts in the same mode (`ytm tui --offline`) and `o` toggles it live.
-A filled `ONLINE` / `OFFLINE` pill next to the clock always shows the current
-mode; offline also adds a banner under the progress bar. Queue rows that are not
+A filled `ONLINE` / `OFFLINE` pill to the right of the clock always shows the
+current mode; offline also adds a banner under the progress bar. Queue rows that are not
 downloaded dim, `n`/`p` jump to the next/previous downloaded track instead of
 the next queue slot, and `enter` refuses a row that is not stored. To read the
 store the TUI asks the player once, so the toggle takes a moment and reports the
