@@ -151,6 +151,7 @@ test('braille renderer packs dots and uses the lit colour', () => {
   assert.equal(cv.cells[0].style?.fg, '#ffffff');
   assert.equal(cv.cells[0].style?.bg, undefined);
   assert.deepEqual(art.averageColor()?.map(Math.round), [255, 255, 255]);
+  assert.deepEqual(art.dominantColor()?.map(Math.round), [255, 255, 255]);
 });
 
 test('mouse scatter pushes visualizer voxels above the band', () => {
@@ -208,7 +209,7 @@ test('visualizer cycles audio styles and reacts to the pointer', () => {
   assert.notEqual(after, before);
 });
 
-test('visualizer palette contrasts with the artwork average', () => {
+test('visualizer palette follows the artwork dominant colour', () => {
   const scene = new Visualizer();
   scene.setGrid({
     cols: 2,
@@ -232,8 +233,146 @@ test('visualizer palette contrasts with the artwork average', () => {
     if (r > b) warm++;
     else cool++;
   }
-  assert.ok(warm > 0, 'bars should use the contrast palette');
-  assert.ok(warm > cool, 'blue artwork should get a warm visualizer palette');
+  assert.ok(cool > 0, 'bars should use the artwork palette');
+  assert.ok(cool > warm, 'blue artwork should get a blue visualizer palette');
+});
+
+test('dominant colour is the most common cover colour', () => {
+  const art = new BrailleArt();
+  art.setGrid({
+    cols: 3,
+    rows: 1,
+    cells: [
+      { ch: '#', fg: '#0033ff' },
+      { ch: '#', fg: '#0033ff' },
+      { ch: '#', fg: '#ff3300' },
+    ],
+  });
+  art.draw(new Canvas(30, 12), 0, 0, 30, 12);
+
+  const dominant = art.dominantColor();
+  assert.ok(dominant);
+  const [r, , b] = dominant;
+  assert.ok(b > r, 'the large blue area should beat the red sliver');
+});
+
+test('dominant colour prefers an accent over a neutral background', () => {
+  const art = new BrailleArt();
+  art.setGrid({
+    cols: 5,
+    rows: 1,
+    cells: [
+      { ch: '#', fg: '#ffffff' },
+      { ch: '#', fg: '#ffffff' },
+      { ch: '#', fg: '#ffffff' },
+      { ch: '#', fg: '#ffffff' },
+      { ch: '#', fg: '#ff3010' },
+    ],
+  });
+  art.draw(new Canvas(50, 12), 0, 0, 50, 12);
+
+  const dominant = art.dominantColor();
+  assert.ok(dominant);
+  const [r, g, b] = dominant;
+  assert.ok(r > 200 && g < 100 && b < 100, 'the red accent should win over white');
+});
+
+test('prominent colours are distinct and start with the dominant', () => {
+  const art = new BrailleArt();
+  art.setGrid({
+    cols: 5,
+    rows: 1,
+    cells: [
+      { ch: '#', fg: '#ff3010' },
+      { ch: '#', fg: '#ff3010' },
+      { ch: '#', fg: '#ff3010' },
+      { ch: '#', fg: '#ffffff' },
+      { ch: '#', fg: '#0033ff' },
+    ],
+  });
+  art.draw(new Canvas(50, 12), 0, 0, 50, 12);
+
+  const colors = art.prominentColors();
+  assert.ok(colors.length >= 2);
+  const [r, , b] = colors[0];
+  assert.ok(r > b, 'the dominant red should come first');
+
+  for (let i = 0; i < colors.length; i++) {
+    for (let j = i + 1; j < colors.length; j++) {
+      const dr = colors[i][0] - colors[j][0];
+      const dg = colors[i][1] - colors[j][1];
+      const db = colors[i][2] - colors[j][2];
+      assert.ok(
+        dr * dr + dg * dg + db * db >= 80 * 80,
+        'prominent colours should be visibly distinct',
+      );
+    }
+  }
+});
+
+test('visualizer fades between the prominent cover colours', () => {
+  const scene = new Visualizer();
+  scene.setGrid({
+    cols: 3,
+    rows: 1,
+    cells: [
+      { ch: '#', fg: '#ff3010' },
+      { ch: '#', fg: '#ff3010' },
+      { ch: '#', fg: '#0033ff' },
+    ],
+  });
+  const freq = new Array(128).fill(180);
+  const advance = (seconds: number) => {
+    for (let i = 0; i < Math.round(seconds / 0.05); i++) {
+      scene.update(0.05, freq, true);
+    }
+  };
+  const render = () => {
+    const cv = new Canvas(40, 20);
+    scene.draw(cv, 0, 0, 40, 20);
+    return cv.render(null, 'truecolor').data;
+  };
+
+  advance(1);
+  const first = render();
+  advance(1); // loud audio advances to the next prominent colour quickly
+  const second = render();
+  assert.notEqual(second, first);
+});
+
+test('louder audio advances the colour palette faster', () => {
+  const makeScene = (level: number) => {
+    const scene = new Visualizer();
+    scene.setGrid({
+      cols: 3,
+      rows: 1,
+      cells: [
+        { ch: '#', fg: '#ff3010' },
+        { ch: '#', fg: '#ff3010' },
+        { ch: '#', fg: '#0033ff' },
+      ],
+    });
+    const freq = new Array(128).fill(level);
+    for (let i = 0; i < 40; i++) scene.update(0.05, freq, true);
+    const cv = new Canvas(40, 20);
+    scene.draw(cv, 0, 0, 40, 20);
+    return cv;
+  };
+  const bottomColor = (cv: Canvas) => {
+    for (let y = cv.h - 1; y >= 0; y--) {
+      for (let x = 0; x < cv.w; x++) {
+        const cell = cv.cells[y * cv.w + x];
+        if (/^[█▁▂▃▄▅▆▇▔]$/.test(cell.ch)) return cell.style?.fg;
+      }
+    }
+    return undefined;
+  };
+
+  const quiet = bottomColor(makeScene(18));
+  const loud = bottomColor(makeScene(230));
+  assert.ok(quiet);
+  assert.ok(loud);
+  assert.notEqual(loud, quiet);
 });
 
 test('mouse filter strips SGR reports and leaves keys alone', () => {

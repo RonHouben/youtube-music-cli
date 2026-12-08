@@ -103,6 +103,17 @@ interface ParticleSnapshot {
   ch: string;
 }
 
+interface ColorBucket {
+  n: number;
+  weight: number;
+  r: number;
+  g: number;
+  b: number;
+}
+
+const MAX_PROMINENT = 4;
+const MIN_PROMINENT_DISTANCE = 80;
+
 /**
  * A static braille rendering of the album art. The audio visualizer handles the
  * foreground motion; this layer only resamples the cover to the stage grid.
@@ -118,6 +129,8 @@ export class BrailleArt {
   private offX = 0;
   private offY = 0;
   private avg: [number, number, number] | null = null;
+  private dominant: [number, number, number] | null = null;
+  private prominent: Array<[number, number, number]> = [];
 
   setGrid(grid: ArtGrid) {
     this.source = grid;
@@ -128,12 +141,28 @@ export class BrailleArt {
     this.xs = [];
     this.ys = [];
     this.avg = null;
+    this.dominant = null;
+    this.prominent = [];
     clearStyleCache();
   }
 
   /** Average colour of the visible (lit) braille cells. */
   averageColor(): [number, number, number] | null {
     return this.avg;
+  }
+
+  /**
+   * The cover's dominant colour: the most common coarse RGB bucket among the
+   * lit cells, preferring a coloured region over a white/black background when
+   * the cover has one.
+   */
+  dominantColor(): [number, number, number] | null {
+    return this.dominant;
+  }
+
+  /** Distinct prominent colours, dominant first, for the visualizer palette. */
+  prominentColors(): Array<[number, number, number]> {
+    return this.prominent;
   }
 
   private layout(stageW: number, stageH: number) {
@@ -159,6 +188,7 @@ export class BrailleArt {
     let sumG = 0;
     let sumB = 0;
     let colorCount = 0;
+    const buckets = new Map<number, ColorBucket>();
     const rgbHex = (rgb: [number, number, number]) =>
       hex((Math.round(rgb[0]) << 16) | (Math.round(rgb[1]) << 8) | Math.round(rgb[2]));
 
@@ -215,6 +245,23 @@ export class BrailleArt {
         sumG += g / n;
         sumB += b / n;
         colorCount++;
+
+        const ri = Math.round(r / n);
+        const gi = Math.round(g / n);
+        const bi = Math.round(b / n);
+        const key = ((ri >> 4) << 8) | ((gi >> 4) << 4) | (bi >> 4);
+        const chroma = Math.max(ri, gi, bi) - Math.min(ri, gi, bi);
+        const weight = 1 + chroma / 64;
+        const bucket = buckets.get(key);
+        if (bucket) {
+          bucket.n++;
+          bucket.weight += weight;
+          bucket.r += ri;
+          bucket.g += gi;
+          bucket.b += bi;
+        } else {
+          buckets.set(key, { n: 1, weight, r: ri, g: gi, b: bi });
+        }
       }
     }
 
@@ -225,6 +272,50 @@ export class BrailleArt {
     this.avg = colorCount
       ? [sumR / colorCount, sumG / colorCount, sumB / colorCount]
       : null;
+
+    let best: ColorBucket | null = null;
+    let colored: ColorBucket | null = null;
+    let coloredCount = 0;
+    for (const bucket of buckets.values()) {
+      if (!best || bucket.weight > best.weight) best = bucket;
+      const er = bucket.r / bucket.n;
+      const eg = bucket.g / bucket.n;
+      const eb = bucket.b / bucket.n;
+      const chroma = Math.max(er, eg, eb) - Math.min(er, eg, eb);
+      if (chroma >= 28) {
+        coloredCount += bucket.n;
+        if (!colored || bucket.weight > colored.weight) colored = bucket;
+      }
+    }
+
+    // A neutral background (white paper, black sleeve) usually covers more area
+    // than the artwork's accent. Prefer a genuinely coloured region when one
+    // covers a meaningful share of the cover; a monochrome cover stays neutral.
+    const winner = colored && coloredCount >= colorCount * 0.04 ? colored : best;
+    this.dominant = winner
+      ? [winner.r / winner.n, winner.g / winner.n, winner.b / winner.n]
+      : null;
+
+    const prominent: Array<[number, number, number]> = [];
+    if (this.dominant) prominent.push(this.dominant);
+    const ranked = [...buckets.values()].sort((a, b) => b.weight - a.weight);
+    for (const bucket of ranked) {
+      if (prominent.length >= MAX_PROMINENT) break;
+      if (bucket.n < Math.max(2, colorCount * 0.01)) continue;
+      const rgb: [number, number, number] = [
+        bucket.r / bucket.n,
+        bucket.g / bucket.n,
+        bucket.b / bucket.n,
+      ];
+      const distinct = prominent.every((p) => {
+        const dr = p[0] - rgb[0];
+        const dg = p[1] - rgb[1];
+        const db = p[2] - rgb[2];
+        return dr * dr + dg * dg + db * db >= MIN_PROMINENT_DISTANCE ** 2;
+      });
+      if (distinct) prominent.push(rgb);
+    }
+    this.prominent = prominent;
   }
 
   draw(cv: Canvas, ox: number, oy: number, w: number, h: number) {

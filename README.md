@@ -154,9 +154,12 @@ middle — the current cover art rendered as static coloured braille dots, with 
 live audio visualizer drawn directly over the lower part of the artwork. There
 is no separate background panel, so the cover shows through the gaps. Press `v`
 to cycle the three styles: spectrum bars, mirrored bars and audio dots. The
-visualizer's palette is chosen for high contrast against the cover's average
-colour. Moving the mouse through it scatters the visualizer's glyph cells and
-they spring back; the artwork underneath stays still. Braille gives the highest
+visualizer cycles through the cover's most prominent colours — a coloured accent
+wins over a white or black background — with a lightness that keeps the glyphs
+legible against the artwork. Loud passages speed up the cycle and widen the
+cross-fade, so intense sections mix colours almost continuously. Moving the
+mouse through it scatters the visualizer's glyph cells and they spring back; the
+artwork underneath stays still. Braille gives the highest
 spatial resolution the terminal cell grid can offer: 2×4 dots per cell, about
 25,000 dot samples in a typical stage. Colour follows `COLORTERM`/`TERM`
 (truecolor, 256 or 16 colours; `NO_COLOR` disables it).
@@ -210,12 +213,16 @@ than an animation. The player page samples the current cover art at up to 2000px
 (the image host usually caps it around 1440px) into a detail-preserving 480×240
 grid, which is drawn as static braille artwork. The lower part of the stage is
 the audio visualizer, drawn over the art with a transparent background. `v`
-cycles spectrum bars, mirrored bars and audio dots. Its palette is picked for
-high contrast against the cover's average colour, and the visualizer glyphs are
-actual voxel particles: moving the mouse through them scatters them in every
-direction and they spring back into place. The artwork behind stays still. The
-TUI captures SGR mouse motion while it runs, so hold Shift while dragging if you
-want to select terminal text. When the audio element isn't reachable (casting to
+cycles spectrum bars, mirrored bars and audio dots. Its palette cycles through
+the cover's most prominent colours (a coloured accent wins over a white or black
+background), with a lightness that keeps the glyphs legible against the art.
+Audio energy drives the cycle: louder passages advance it faster and widen the
+cross-fade so colours mix continuously. The visualizer glyphs are actual voxel
+particles: moving the mouse through them scatters them in every direction and
+they spring back into place. The artwork behind stays still. The TUI captures
+SGR mouse motion while it runs, so hold
+Shift while dragging if you want to select terminal text. When the audio element
+isn't reachable (casting to
 another device, or the tap is blocked) the visualizer settles into a quiet idle.
 If the player is signed out or the connection stalls, the TUI stays up, keeps
 the last track on screen and shows a banner — it reconnects on its own. When the

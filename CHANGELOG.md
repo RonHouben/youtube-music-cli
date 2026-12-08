@@ -12,11 +12,14 @@
 - The TUI stage is now static braille album art with a foreground three-mode
   audio visualizer drawn over the lower part of the artwork: spectrum bars,
   mirrored bars and audio dots. There is no background panel, so the cover
-  shows through the gaps. The visualizer palette is chosen for high contrast
-  against the cover's average colour. `v` cycles the styles; the visualizer
-  glyphs are voxel particles, so moving the mouse through them scatters them
-  and they spring back, while the artwork behind stays still. The braille art
-  follows the reverse-engineered layout from AI Art Weekly #116. The cover is
+  shows through the gaps. The visualizer cycles through the cover's most
+  prominent colours; a coloured accent wins over a white or black background,
+  and a lightness shift keeps it legible against the art. Audio energy drives
+  the cycle, so louder passages advance the palette faster and spend more of
+  each segment cross-fading. `v` cycles the styles; the visualizer glyphs are
+  voxel particles, so moving the mouse through them scatters them and they
+  spring back, while the artwork behind stays still. The braille art follows the
+  reverse-engineered layout from AI Art Weekly #116. The cover is
   requested at up to 2000px (typically host-capped around 1440px), sampled into
   a 480×240 detail-preserving grid and cached per track, with a generated
   blue-hour scene as the fallback when artwork cannot be read.

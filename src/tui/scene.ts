@@ -37,6 +37,11 @@ const BLOCKS = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 const DOT_CHARS = ['·', '•', '*', '+', '∙'];
 const STILL_MS = 500;
 const SCATTER_RADIUS = 5.5;
+const COLOR_HOLD_SECONDS = 6;
+const COLOR_SPEED_MIN = 0.65;
+const COLOR_SPEED_MAX = 3.5;
+const COLOR_FADE_MIN = 0.25;
+const COLOR_FADE_MAX = 0.9;
 
 interface Dot {
   x: number;
@@ -57,6 +62,10 @@ interface Palette {
 }
 
 const clamp01 = (n: number) => Math.max(0, Math.min(1, n));
+const smoothstep = (n: number) => {
+  const t = clamp01(n);
+  return t * t * (3 - 2 * t);
+};
 
 function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
   r /= 255;
@@ -111,7 +120,8 @@ export class Visualizer {
 
   private readonly art = new BrailleArt();
   private dt = 1 / 12;
-  private time = 0;
+  private colorPos = 0;
+  private intensity = 0;
   private smooth = new Float32Array(128);
   private peaks = new Float32Array(0);
   private modeIndex = 0;
@@ -126,7 +136,6 @@ export class Visualizer {
     bright: THEME.amberBright,
     secondary: THEME.violet,
   };
-  private paletteKey = '';
 
   private layer: Canvas | null = null;
   private voxX = new Float32Array(0);
@@ -140,7 +149,8 @@ export class Visualizer {
 
   setGrid(grid: ArtGrid) {
     this.art.setGrid(grid);
-    this.paletteKey = '';
+    this.colorPos = 0;
+    this.intensity = 0;
     this.clearMotion();
   }
 
@@ -164,7 +174,6 @@ export class Visualizer {
 
   update(dt: number, freq: number[] | null, playing: boolean) {
     this.dt = Math.max(0.001, Math.min(0.2, dt));
-    this.time += this.dt;
     this.playing = playing;
 
     const n = this.smooth.length;
@@ -195,6 +204,13 @@ export class Visualizer {
       treble: avg(Math.round(n * 0.36), Math.round(n * 0.78)),
       energy: avg(0, Math.round(n * 0.78)),
     };
+
+    // Energy drives both how quickly the palette advances and how much of each
+    // segment is spent cross-fading, so loud passages mix colours continuously.
+    this.intensity = clamp01(this.bands.energy * 2.2 + this.bands.bass * 0.6);
+    const speed =
+      COLOR_SPEED_MIN + this.intensity * (COLOR_SPEED_MAX - COLOR_SPEED_MIN);
+    this.colorPos += (this.dt * speed) / COLOR_HOLD_SECONDS;
   }
 
   draw(cv: Canvas, x: number, y: number, w: number, h: number) {
@@ -247,23 +263,57 @@ export class Visualizer {
     return p;
   }
 
-  private refreshPalette() {
-    const avg = this.art.averageColor();
-    if (!avg) return;
-    const key = `${Math.round(avg[0])},${Math.round(avg[1])},${Math.round(avg[2])}`;
-    if (key === this.paletteKey) return;
-    this.paletteKey = key;
+  /** Smoothly cross-fade between the cover's distinct prominent colours. */
+  private blendProminent(): [number, number, number] | null {
+    const colors = this.art.prominentColors();
+    if (!colors.length) return null;
+    if (colors.length === 1) {
+      return rgbToHsl(colors[0][0], colors[0][1], colors[0][2]);
+    }
 
-    const [h, s] = rgbToHsl(avg[0], avg[1], avg[2]);
-    const lum = (0.299 * avg[0] + 0.587 * avg[1] + 0.114 * avg[2]) / 255;
-    const light = lum < 0.52;
-    const hue = s < 0.12 ? (light ? 0.08 : 0.58) : (h + 0.5) % 1;
-    const sat = 0.82;
+    const position = this.colorPos;
+    const index = Math.floor(position) % colors.length;
+    const frac = position - Math.floor(position);
+    const fade =
+      COLOR_FADE_MIN + this.intensity * (COLOR_FADE_MAX - COLOR_FADE_MIN);
+    const t = smoothstep((frac - (1 - fade)) / fade);
+    if (t <= 0) {
+      const c = colors[index];
+      return rgbToHsl(c[0], c[1], c[2]);
+    }
+
+    const next = colors[(index + 1) % colors.length];
+    const a = rgbToHsl(colors[index][0], colors[index][1], colors[index][2]);
+    const b = rgbToHsl(next[0], next[1], next[2]);
+    let dh = b[0] - a[0];
+    if (dh > 0.5) dh -= 1;
+    else if (dh < -0.5) dh += 1;
+    return [
+      (a[0] + dh * t + 1) % 1,
+      a[1] + (b[1] - a[1]) * t,
+      a[2] + (b[2] - a[2]) * t,
+    ];
+  }
+
+  private refreshPalette() {
+    const blended = this.blendProminent();
+    if (!blended) return;
+    const avg = this.art.averageColor();
+    const [h, s, l] = blended;
+
+    // Keep each prominent colour's identity, but pull its lightness towards a
+    // readable range for the artwork's overall tone (light art -> darker glyphs).
+    const lum = avg
+      ? (0.299 * avg[0] + 0.587 * avg[1] + 0.114 * avg[2]) / 255
+      : l;
+    let base = lum < 0.5 ? Math.max(l, 0.48) : Math.min(l, 0.52);
+    base = Math.min(0.88, Math.max(0.18, base));
+    const sat = s < 0.12 ? s : Math.min(0.95, Math.max(0.45, s));
     this.palette = {
-      primary: hslToHex(hue, sat, light ? 0.72 : 0.28),
-      dim: hslToHex(hue, sat, light ? 0.45 : 0.14),
-      bright: hslToHex(hue, light ? 0.68 : 0.55, light ? 0.9 : 0.42),
-      secondary: hslToHex((hue + 0.08) % 1, Math.min(1, sat * 0.85), light ? 0.8 : 0.34),
+      primary: hslToHex(h, sat, base),
+      dim: hslToHex(h, sat, Math.max(0.18, base - 0.2)),
+      bright: hslToHex(h, Math.min(0.95, sat * 0.95 + 0.05), Math.min(0.92, base + 0.18)),
+      secondary: hslToHex((h + 0.06) % 1, sat, base),
     };
   }
 
