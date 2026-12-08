@@ -13,6 +13,8 @@ export interface SearchResult {
   byline: string;
   /** Duration for songs, year for albums; may be empty. */
   meta: string;
+  /** Album name for songs, when the catalog provides one. */
+  album?: string;
   videoId?: string;
   /** Album browse id (MPREb…), resolved to a playlist id only when played. */
   browseId?: string;
@@ -191,6 +193,7 @@ export function catalogResults(
       title: s.title,
       byline: s.artist ?? '',
       meta: s.duration ?? '',
+      album: s.album,
       videoId: s.videoId,
       downloaded: false,
       library: false,
@@ -308,6 +311,7 @@ function merge(a: SearchResult, b: SearchResult): SearchResult {
     title: a.title || b.title,
     byline: a.byline || b.byline,
     meta: a.meta || b.meta,
+    album: a.album ?? b.album,
     videoId: a.videoId ?? b.videoId,
     browseId: a.browseId ?? b.browseId,
     playlistId: a.playlistId ?? b.playlistId,

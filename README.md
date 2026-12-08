@@ -212,7 +212,12 @@ highlighted, `enter` queues it next and starts it (a song starts that track; an
 album or playlist starts in full) without replacing the queue — everything that
 was already queued still plays after the selection. Press `q` while the result
 list is focused to instead append the row to the end of the queue without
-changing what is playing. `esc` closes, and `ctrl+u` clears the query. Search is
+changing what is playing. With a row focused, `→` opens an inline details panel:
+songs show artist, album and duration, while albums and playlists list every
+track with their count and total runtime. `↓` enters the track list and
+`↑`/`↓` walk it; `enter` plays the highlighted track and `q` queues it, just
+like a search result. `←` closes the panel, and details are cached for the
+session. `esc` closes, and `ctrl+u` clears the query. Search is
 not a download action — playing a result does not add it to your downloads.
 With offline mode on (`o`), search matches only what is stored on the device.
 Downloaded rows come from the profile the TUI drives; the startup check imports

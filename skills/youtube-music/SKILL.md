@@ -146,7 +146,10 @@ command fails and names the profile that does have them.
   library and downloads; enter queues the selection after the current item and
   starts it (albums/playlists in full) without replacing the queue. ↓ focuses
   the result list, where `q` appends the highlighted row to the end of the queue
-  without changing playback, and ↑ past the top returns to typing; esc closes.
+  without changing playback; `→` opens an inline details panel with every track
+  of an album/playlist. ↓ enters the track list and ↑/↓ walk it; enter plays
+  the highlighted track and q queues it; `←` closes the panel. ↑ past the top
+  returns to typing; esc closes.
   Offline mode limits it to downloaded rows, and results never download.
 - "Play my <album>" → prefer `ytm album play` (library, not catalog search).
 - "What's playing?" → `ytm now`.

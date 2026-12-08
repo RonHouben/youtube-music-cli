@@ -34,6 +34,12 @@ import {
   type SearchResult,
 } from './search.js';
 import {
+  detailKey,
+  loadSearchDetail,
+  type DetailTrack,
+  type SearchDetail,
+} from './details.js';
+import {
   ALT_OFF,
   ALT_ON,
   CLEAR,
@@ -66,6 +72,21 @@ interface QueueItem {
   videoId: string | null;
 }
 
+interface DetailView {
+  key: string;
+  status: 'loading' | 'ready' | 'error';
+  data?: SearchDetail;
+  error?: string;
+}
+
+interface DetailRow {
+  text: string;
+  duration?: string;
+  tone: 'meta' | 'track' | 'note';
+  /** Index into the detail's track list, set on selectable track rows. */
+  trackIndex?: number;
+}
+
 interface SearchState {
   open: boolean;
   query: string;
@@ -73,6 +94,13 @@ interface SearchState {
   selected: number;
   /** Where keys go: the query input, or the highlighted result row. */
   focus: 'input' | 'results';
+  /** Whether the selected row's detail panel is open. */
+  expanded: boolean;
+  /** Selected child track under an expanded album/playlist, or null for the row. */
+  track: number | null;
+  detail: DetailView | null;
+  /** Bumped when the detail target changes so stale fetches are dropped. */
+  detailSeq: number;
   loading: boolean;
   error: string | null;
   /** When the debounced search should run (epoch ms, 0 = idle). */
@@ -183,6 +211,7 @@ export class Tui {
   private libAlbums: AlbumRef[] | null = null;
   private libPlaylists: PlaylistRef[] | null = null;
   private libPromise: Promise<void> | null = null;
+  private readonly detailCache = new Map<string, SearchDetail>();
 
   private readonly search: SearchState = {
     open: false,
@@ -190,6 +219,10 @@ export class Tui {
     results: [],
     selected: 0,
     focus: 'input',
+    expanded: false,
+    track: null,
+    detail: null,
+    detailSeq: 0,
     loading: false,
     error: null,
     due: 0,
@@ -783,6 +816,7 @@ export class Tui {
     this.search.results = [];
     this.search.selected = 0;
     this.search.focus = 'input';
+    this.collapseDetail();
     this.search.loading = false;
     this.search.error = null;
     this.search.due = 0;
@@ -793,6 +827,7 @@ export class Tui {
 
   private closeSearch() {
     this.search.open = false;
+    this.collapseDetail();
     this.search.due = 0;
     this.search.seq++;
     this.search.loading = false;
@@ -822,14 +857,25 @@ export class Tui {
     if (name === 'return' || name === 'enter') {
       const result = this.search.results[this.search.selected];
       if (!result) return;
+      const track = this.selectedTrack();
       this.closeSearch();
-      this.playResult(result);
+      this.playResult(track ? this.trackResult(result, track) : result);
       return;
     }
     if (name === 'up') {
       if (this.search.focus === 'input') return;
-      if (this.search.selected > 0) this.search.selected--;
-      else this.search.focus = 'input';
+      if (this.search.track !== null) {
+        if (this.search.track > 0) this.search.track--;
+        else this.search.track = null;
+        return;
+      }
+      if (this.search.selected > 0) {
+        this.search.selected--;
+        if (this.search.expanded) this.loadDetail(this.search.selected);
+      } else {
+        this.search.focus = 'input';
+        this.collapseDetail();
+      }
       return;
     }
     if (name === 'down') {
@@ -840,9 +886,53 @@ export class Tui {
           this.search.selected,
           this.search.results.length - 1,
         );
+        this.search.track = null;
         return;
       }
-      this.search.selected = Math.min(this.search.results.length - 1, this.search.selected + 1);
+
+      if (this.search.expanded) {
+        if (this.search.track !== null) {
+          const tracks = this.selectedTracks();
+          if (this.search.track < tracks.length - 1) {
+            this.search.track++;
+            return;
+          }
+          // Past the last track: continue with the next search result.
+          if (this.search.selected >= this.search.results.length - 1) return;
+          this.search.selected++;
+          this.loadDetail(this.search.selected);
+          return;
+        }
+
+        if (this.search.detail?.status === 'loading') return;
+        const tracks = this.selectedTracks();
+        if (tracks.length) {
+          this.search.track = 0;
+          return;
+        }
+        if (this.search.selected >= this.search.results.length - 1) return;
+        this.search.selected++;
+        this.loadDetail(this.search.selected);
+        return;
+      }
+
+      this.search.selected = Math.min(
+        this.search.results.length - 1,
+        this.search.selected + 1,
+      );
+      this.search.track = null;
+      return;
+    }
+    if (name === 'right') {
+      if (this.search.focus !== 'results' || !this.search.results.length) return;
+      if (!this.search.expanded) {
+        this.search.expanded = true;
+        this.loadDetail(this.search.selected);
+      }
+      return;
+    }
+    if (name === 'left') {
+      if (this.search.focus === 'results' && this.search.expanded) this.collapseDetail();
       return;
     }
     if (name === 'backspace') {
@@ -870,6 +960,7 @@ export class Tui {
 
   private afterQueryEdit() {
     this.search.focus = 'input';
+    this.collapseDetail();
     this.search.seq++;
     if (!this.search.query.trim()) {
       this.search.results = [];
@@ -883,6 +974,83 @@ export class Tui {
     this.search.loading = true;
     this.search.error = null;
     this.search.due = Date.now() + 250;
+  }
+
+  private collapseDetail() {
+    this.search.expanded = false;
+    this.search.track = null;
+    this.search.detail = null;
+    this.search.detailSeq++;
+  }
+
+  /** Load (or reuse) the detail panel for the result at `index`. */
+  private loadDetail(index: number) {
+    this.search.track = null;
+    const result = this.search.results[index];
+    if (!result) {
+      this.search.detail = null;
+      return;
+    }
+    const key = detailKey(result);
+    const seq = ++this.search.detailSeq;
+    const cached = this.detailCache.get(key);
+    if (cached) {
+      this.search.detail = { key, status: 'ready', data: cached };
+      return;
+    }
+    this.search.detail = { key, status: 'loading' };
+    void loadSearchDetail(result)
+      .then((data) => {
+        if (this.detailCache.size >= 100) {
+          const oldest = this.detailCache.keys().next().value;
+          if (oldest) this.detailCache.delete(oldest);
+        }
+        this.detailCache.set(key, data);
+        if (seq !== this.search.detailSeq) return;
+        if (!this.search.expanded || this.search.detail?.key !== key) return;
+        this.search.detail = { key, status: 'ready', data };
+      })
+      .catch((e) => {
+        if (seq !== this.search.detailSeq) return;
+        if (!this.search.expanded || this.search.detail?.key !== key) return;
+        this.search.detail = {
+          key,
+          status: 'error',
+          error: e instanceof Error ? e.message : String(e),
+        };
+      });
+  }
+
+  private selectedDetail(): SearchDetail | null {
+    const result = this.search.results[this.search.selected];
+    const detail = this.search.detail;
+    if (!result || !detail || detail.status !== 'ready' || detail.key !== detailKey(result)) {
+      return null;
+    }
+    return detail.data ?? null;
+  }
+
+  private selectedTracks(): DetailTrack[] {
+    return this.selectedDetail()?.tracks ?? [];
+  }
+
+  private selectedTrack(): DetailTrack | null {
+    if (this.search.track === null) return null;
+    return this.selectedTracks()[this.search.track] ?? null;
+  }
+
+  /** A playable search result for one track under an album/playlist. */
+  private trackResult(parent: SearchResult, track: DetailTrack): SearchResult {
+    return {
+      kind: 'song',
+      title: track.title,
+      byline: track.artist ?? parent.byline,
+      meta: track.duration ?? '',
+      videoId: track.videoId,
+      downloaded: this.downloaded(track.videoId),
+      library: false,
+      score: 0,
+    };
   }
 
   private async runSearch() {
@@ -932,7 +1100,15 @@ export class Tui {
     this.search.selected = sameQuery
       ? Math.max(0, Math.min(this.search.selected, results.length - 1))
       : 0;
-    if (!results.length) this.search.focus = 'input';
+    if (!results.length) {
+      this.search.focus = 'input';
+      this.collapseDetail();
+    } else if (this.search.expanded) {
+      const result = results[this.search.selected];
+      if (!result || this.search.detail?.key !== detailKey(result)) {
+        this.loadDetail(this.search.selected);
+      }
+    }
     this.search.loading = false;
   }
 
@@ -978,7 +1154,9 @@ export class Tui {
   private queueSelected() {
     const result = this.search.results[this.search.selected];
     if (!result) return;
-    void this.action(`queued ${result.title}`, () => this.queueOnly(result));
+    const track = this.selectedTrack();
+    const target = track ? this.trackResult(result, track) : result;
+    void this.action(`queued ${target.title}`, () => this.queueOnly(target));
   }
 
   /** Append a result to the end of the queue; current playback keeps going. */
@@ -1311,6 +1489,41 @@ export class Tui {
     this.drawQueue(q.x, q.top, q.w, q.h);
   }
 
+  /** Lines shown under an expanded result. */
+  private detailRows(result: SearchResult): DetailRow[] {
+    const detail = this.search.detail;
+    if (!detail) return [];
+    if (detail.status === 'loading') return [{ text: 'loading details…', tone: 'note' }];
+    if (detail.status === 'error') {
+      return [
+        {
+          text: `could not load details: ${detail.error ?? 'unknown error'}`,
+          tone: 'note',
+        },
+      ];
+    }
+
+    const data = detail.data;
+    if (!data) return [];
+    const rows: DetailRow[] = data.heading.map((text) => ({ text, tone: 'meta' }));
+    const flags = [
+      result.downloaded ? 'downloaded' : '',
+      result.library ? 'in your library' : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    if (flags) rows.push({ text: flags, tone: 'meta' });
+    data.tracks.forEach((track, i) => {
+      rows.push({
+        text: `${i + 1}. ${track.title}`,
+        duration: track.duration,
+        tone: 'track',
+        trackIndex: i,
+      });
+    });
+    return rows.length ? rows : [{ text: 'no details', tone: 'note' }];
+  }
+
   private drawSearch(x: number, y: number, w: number, h: number) {
     if (w < 8 || h < 3) return;
     const base = '#1b1510';
@@ -1348,15 +1561,19 @@ export class Tui {
 
     const choose =
       s.focus === 'results'
-        ? '↑↓ choose · enter play · q queue · esc close'
+        ? s.track !== null
+          ? '↑↓ tracks · ← close · enter play · q queue · esc close'
+          : s.expanded
+            ? '↑↓ choose · ← close · enter play · q queue · esc close'
+            : '↑↓ choose · → details · enter play · q queue · esc close'
         : '↓ choose · enter play · esc close';
     const hint = s.error
       ? `! ${s.error}`
       : this.offline && this.offlineError
         ? `! ${this.offlineError}`
         : this.offline
-          ? `offline — downloads only · ${choose}`
-          : `catalog + your library + downloads · ${choose}`;
+          ? `offline · ${choose}`
+          : choose;
     this.canvas.text(
       x + 1,
       y + 1,
@@ -1380,10 +1597,7 @@ export class Tui {
         this.canvas.text(
           x + 1,
           y + 3,
-          truncate(
-            'enter plays right away — ↓ then q only queues; albums and playlists start in full.',
-            w - 2,
-          ),
+          truncate('enter plays right away — ↓ then → for details, q to queue only.', w - 2),
           fg(THEME.faint, { bg: base, dim: true }),
         );
       }
@@ -1405,78 +1619,162 @@ export class Tui {
       return;
     }
 
-    const half = Math.floor(rows / 2);
-    const maxTop = Math.max(0, s.results.length - rows);
-    const top = Math.max(0, Math.min(maxTop, s.selected - half));
     const compact = w < 56;
+    const detail = s.expanded ? this.detailRows(s.results[s.selected]) : [];
+    const trackSelected =
+      s.track !== null && detail.some((line) => line.trackIndex === s.track)
+        ? s.track
+        : null;
+    const heights = s.results.map(
+      (_, i) => 1 + (s.expanded && i === s.selected ? detail.length : 0),
+    );
+    const totalRows = heights.reduce((sum, n) => sum + n, 0);
+    const before = heights.slice(0, s.selected).reduce((sum, n) => sum + n, 0);
+    const trackRow =
+      trackSelected === null
+        ? -1
+        : detail.findIndex((line) => line.trackIndex === trackSelected);
+    const selectedRow = before + (trackRow >= 0 ? 1 + trackRow : 0);
+    const topRow = Math.max(
+      0,
+      Math.min(Math.max(0, totalRows - rows), selectedRow - Math.floor(rows / 2)),
+    );
+    let skip = topRow;
+    let r = 0;
 
-    for (let r = 0; r < rows; r++) {
-      const item = s.results[top + r];
-      if (!item) break;
-      const rowY = y + 2 + r;
-      const isSel = top + r === s.selected;
-      const rowBg = isSel ? '#33281c' : base;
-      if (isSel) this.canvas.fill(x, rowY, w, ' ', { bg: rowBg });
-
-      this.canvas.text(
-        x,
-        rowY,
-        isSel ? '▸' : ' ',
-        fg(isSel ? THEME.amberBright : THEME.faint, { bg: rowBg }),
-      );
-
-      const tag = item.kind === 'song' ? 'SONG' : item.kind === 'album' ? 'ALBUM' : 'PLAYLIST';
-      const tagColor = item.kind === 'song' ? THEME.amber : item.kind === 'album' ? THEME.violet : THEME.ok;
-      const tagText = compact ? tag[0] : tag.padEnd(8);
-      this.canvas.text(
-        x + 2,
-        rowY,
-        tagText,
-        fg(tagColor, { bg: rowBg, bold: isSel, dim: !isSel }),
-      );
-
-      const left = x + 2 + textWidth(tagText) + 1;
-      // Reserve the floppy's columns on every row so titles stay aligned.
-      const badgeW = 3;
-      const titleX = left + badgeW;
-      const source = item.library ? 'LIB' : '';
-      const meta = [source, item.meta].filter(Boolean).join('  ');
-      const metaW = meta ? textWidth(meta) + 1 : 1;
-      const rightX = x + w - metaW;
-      const titleMax = Math.max(4, rightX - titleX - 1);
-      const title = truncate(item.title, titleMax);
-      if (item.downloaded) {
-        this.canvas.text(left, rowY, '💾', fg(THEME.ok, { bg: rowBg }));
+    for (let i = 0; i < s.results.length && r < rows; i++) {
+      const item = s.results[i];
+      const isSel = i === s.selected && trackSelected === null;
+      if (skip > 0) skip--;
+      else {
+        this.drawSearchRow(x, w, y + 2 + r, item, isSel, compact);
+        r++;
       }
-      this.canvas.text(titleX, rowY, title, {
-        fg: THEME.text,
-        bg: rowBg,
+
+      if (!s.expanded || i !== s.selected) continue;
+      for (const line of detail) {
+        if (r >= rows) break;
+        if (skip > 0) {
+          skip--;
+          continue;
+        }
+        const lineSel = line.trackIndex !== undefined && line.trackIndex === trackSelected;
+        this.drawSearchDetailRow(x, w, y + 2 + r, line, lineSel);
+        r++;
+      }
+    }
+  }
+
+  private drawSearchRow(
+    x: number,
+    w: number,
+    rowY: number,
+    item: SearchResult,
+    isSel: boolean,
+    compact: boolean,
+  ) {
+    const rowBg = isSel ? '#33281c' : '#1b1510';
+    if (isSel) this.canvas.fill(x, rowY, w, ' ', { bg: rowBg });
+
+    this.canvas.text(
+      x,
+      rowY,
+      isSel ? '▸' : ' ',
+      fg(isSel ? THEME.amberBright : THEME.faint, { bg: rowBg }),
+    );
+
+    const tag = item.kind === 'song' ? 'SONG' : item.kind === 'album' ? 'ALBUM' : 'PLAYLIST';
+    const tagColor = item.kind === 'song' ? THEME.amber : item.kind === 'album' ? THEME.violet : THEME.ok;
+    const tagText = compact ? tag[0] : tag.padEnd(8);
+    this.canvas.text(
+      x + 2,
+      rowY,
+      tagText,
+      fg(tagColor, { bg: rowBg, bold: isSel, dim: !isSel }),
+    );
+
+    const left = x + 2 + textWidth(tagText) + 1;
+    // Reserve the floppy's columns on every row so titles stay aligned.
+    const badgeW = 3;
+    const titleX = left + badgeW;
+    const source = item.library ? 'LIB' : '';
+    const meta = [source, item.meta].filter(Boolean).join('  ');
+    const metaW = meta ? textWidth(meta) + 1 : 1;
+    const rightX = x + w - metaW;
+    const titleMax = Math.max(4, rightX - titleX - 1);
+    const title = truncate(item.title, titleMax);
+    if (item.downloaded) {
+      this.canvas.text(left, rowY, '💾', fg(THEME.ok, { bg: rowBg }));
+    }
+    this.canvas.text(titleX, rowY, title, {
+      fg: THEME.text,
+      bg: rowBg,
+      bold: isSel,
+    });
+
+    const used = titleX + textWidth(title);
+    const bylineRoom = rightX - used - 3;
+    if (bylineRoom > 3) {
+      this.canvas.text(used, rowY, ' · ', fg(THEME.faint, { bg: rowBg }));
+      this.canvas.text(
+        used + 3,
+        rowY,
+        truncate(item.byline, bylineRoom),
+        fg(THEME.muted, { bg: rowBg, dim: !isSel }),
+      );
+    }
+
+    if (meta) {
+      this.canvas.text(
+        rightX,
+        rowY,
+        meta,
+        fg(item.library ? THEME.violet : THEME.faint, {
+          bg: rowBg,
+          dim: !isSel,
+        }),
+      );
+    }
+  }
+
+  private drawSearchDetailRow(
+    x: number,
+    w: number,
+    rowY: number,
+    row: DetailRow,
+    isSel: boolean,
+  ) {
+    const bg = isSel ? '#33281c' : '#241c13';
+    this.canvas.fill(x, rowY, w, ' ', { bg });
+    this.canvas.text(
+      x + 2,
+      rowY,
+      isSel ? '▸' : '│',
+      fg(isSel ? THEME.amberBright : THEME.amberDim, { bg }),
+    );
+    const left = x + 4;
+    const right = x + w - 1;
+    const durW = row.duration ? textWidth(row.duration) : 0;
+    const textW = Math.max(4, right - left - (durW ? durW + 1 : 0));
+    const color =
+      row.tone === 'track' ? THEME.muted : row.tone === 'note' ? THEME.faint : THEME.text;
+    this.canvas.text(
+      left,
+      rowY,
+      truncate(row.text, textW),
+      fg(isSel ? THEME.text : color, {
+        bg,
         bold: isSel,
-      });
-
-      const used = titleX + textWidth(title);
-      const bylineRoom = rightX - used - 3;
-      if (bylineRoom > 3) {
-        this.canvas.text(used, rowY, ' · ', fg(THEME.faint, { bg: rowBg }));
-        this.canvas.text(
-          used + 3,
-          rowY,
-          truncate(item.byline, bylineRoom),
-          fg(THEME.muted, { bg: rowBg, dim: !isSel }),
-        );
-      }
-
-      if (meta) {
-        this.canvas.text(
-          rightX,
-          rowY,
-          meta,
-          fg(item.library ? THEME.violet : THEME.faint, {
-            bg: rowBg,
-            dim: !isSel,
-          }),
-        );
-      }
+        dim: row.tone === 'note' && !isSel,
+      }),
+    );
+    if (row.duration) {
+      this.canvas.text(
+        right - durW,
+        rowY,
+        row.duration,
+        fg(isSel ? THEME.text : THEME.faint, { bg, bold: isSel }),
+      );
     }
   }
 

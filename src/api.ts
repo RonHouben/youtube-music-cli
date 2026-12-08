@@ -14,6 +14,8 @@ export interface SongRef {
   artist: string;
   videoId: string;
   duration?: string;
+  /** Album name when the catalog provides one alongside the song. */
+  album?: string;
 }
 
 export interface PlaylistRef {
@@ -130,6 +132,7 @@ export async function searchSongs(query: string, limit = 10): Promise<SongRef[]>
     artist: s.artist?.name ?? '',
     videoId: s.videoId,
     duration: s.duration ? String(s.duration) : undefined,
+    album: s.album?.name ?? undefined,
   }));
 }
 
@@ -223,15 +226,68 @@ export async function libraryPlaylists(): Promise<PlaylistRef[]> {
   return out;
 }
 
+export interface PlaylistDetails extends PlaylistRef {
+  /** Total track count from the playlist page, when it reports one. */
+  count?: number;
+  /** Human-readable total runtime from the page, like "1 hour, 16 minutes". */
+  runtime?: string;
+  tracks: SongRef[];
+}
+
+/** One row of an innertube playlist page. */
+function playlistTrack(item: any): SongRef | null {
+  if (!item?.id) return null;
+  const title = typeof item.title === 'string' ? item.title : item.title?.toString?.() ?? '';
+  return {
+    title,
+    artist: item.artists?.[0]?.name ?? item.authors?.[0]?.name ?? '',
+    videoId: item.id,
+    duration: item.duration?.seconds
+      ? String(item.duration.seconds)
+      : item.duration?.text ?? undefined,
+  };
+}
+
+export async function playlistDetails(playlistId: string): Promise<PlaylistDetails> {
+  const yt = await innertube();
+  let pl: any = await yt.music.getPlaylist(playlistId);
+  const header = pl.header;
+  // The header reads like "13 views • 10 tracks • 1 hour, 16 minutes".
+  const facts: string[] = (header?.second_subtitle?.toString?.() ?? '')
+    .split('•')
+    .map((part: string) => part.trim())
+    .filter(Boolean);
+
+  const tracks: SongRef[] = [];
+  const collect = (items: any[]) => {
+    for (const item of items ?? []) {
+      const track = playlistTrack(item);
+      if (track) tracks.push(track);
+    }
+  };
+  collect(pl.items);
+  for (let page = 0; pl.has_continuation && page < 100; page++) {
+    pl = await pl.getContinuation();
+    collect(pl.items);
+  }
+
+  const strapline = header?.strapline_text_one?.toString?.();
+  return {
+    title: header?.title?.toString?.() ?? '',
+    playlistId,
+    subtitle: strapline && !/^n\/a$/i.test(strapline) ? strapline : undefined,
+    count:
+      Number(facts.find((part) => /\btracks?\b/i.test(part))?.replace(/\D/g, '')) ||
+      tracks.length ||
+      undefined,
+    runtime: facts.find((part) => /\b(hour|minute|second)s?\b/i.test(part)),
+    tracks,
+  };
+}
+
+/** Every track in a playlist, following its continuation pages. */
 export async function playlistTracks(playlistId: string): Promise<SongRef[]> {
-  const yt = await scraper();
-  const pl: any = await yt.getPlaylist(playlistId);
-  return (pl.songs ?? []).map((s: any) => ({
-    title: s.name ?? '',
-    artist: s.artist?.name ?? '',
-    videoId: s.videoId,
-    duration: s.duration ? String(s.duration) : undefined,
-  }));
+  return (await playlistDetails(playlistId)).tracks;
 }
 
 export async function findPlaylist(query: string): Promise<PlaylistRef | undefined> {
