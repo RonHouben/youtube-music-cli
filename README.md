@@ -121,9 +121,15 @@ ytm queue list                 # the player's own queue
 ytm queue add "Pink Moon"      # add a song to the end of it
 
 ytm download missing [--dry-run] [--limit N]
+ytm download song "So What"        # one song into the player profile
+ytm download album "Kind Of Blue"  # an album from search
+ytm download playlist "Jazz"       # a playlist from search
 ytm download status
 ytm downloads                  # what is downloaded offline on this device
 ytm downloads --ids            # stored IDs only, no UI
+ytm sync                       # reconcile the player and Chrome (safe both ways)
+ytm sync --status              # show what each profile has, both directions
+ytm sync --to-chrome           # push player-only downloads into Chrome (quit Chrome first)
 
 ytm browser start | stop | status   # headless player lifecycle
 ytm browser login              # sign the private profile in once
@@ -131,6 +137,8 @@ ytm doctor
 
 ytm listen                    # foot pedal (Vidami Blue) → playback
 ytm listen --learn            # print the chord each pedal sends
+ytm listen --calibrate        # guided capture of every switch
+ytm loop set 1:00 1:30        # A–B section loop (Loop switch)
 ```
 
 Every command prints structured JSON (one object or array) by default. Ask for
@@ -183,14 +191,20 @@ ytm tui --fps 12       # lighter on the CPU
 ytm tui --no-queue     # single-pane layout
 ytm tui --sync         # force a background Chrome download sync
 ytm tui --no-sync      # skip the startup download check
+ytm tui --vis auto     # follow the song's sections (default)
+ytm tui --vis dots     # keep one visualizer style
 ```
 
-On startup the TUI checks Chrome's download store in the background (`ytm sync
---auto`) and imports it only when Chrome has something the player does not. The
-UI never waits: a `CHECKING` / `SYNCING` badge, a stage banner and the footer
-show what is happening, the player is left alone while checking, and the TUI
-reconnects after an import finishes. `--sync` forces an import; `--no-sync`
-turns the check off.
+On startup the TUI checks the download stores in the background (`ytm sync
+--auto`) and imports Chrome's new downloads when the player has nothing Chrome
+lacks; if both sides moved it reports the pending items instead. It never pushes
+the whole library at startup: an item you download with `D` is pushed
+individually when Chrome is quit. The UI never waits: a `CHECKING` / `SYNCING`
+badge, a stage banner and the footer show what is happening, the player is left
+alone while checking, and the TUI reconnects after an import finishes.
+`↑ N TO CHROME` means N downloads are waiting for Chrome to quit; run `ytm sync
+--to-chrome` once it is closed. `--sync` forces an import; `--no-sync` turns the
+check off.
 
 | Key | Action |
 | --- | --- |
@@ -202,8 +216,10 @@ turns the check off.
 | `j` / `k` | move in the queue |
 | `enter` | play the selected queue item |
 | `/` | search the catalog, your library and downloads |
+| `D` | download the highlighted search result (with the result list focused) |
 | `o` | toggle offline mode (only downloaded tracks) |
-| `v` / `shift+v` | next / previous visualizer style |
+| `v` / `shift+v` | next / previous visualizer style (turns auto off) |
+| `a` | toggle automatic visualizer switching |
 | `q` | quit |
 
 Press `/` for a live search: results appear as you type, in one relevance-ranked
@@ -224,11 +240,18 @@ songs show artist, album and duration, while albums and playlists list every
 track with their count and total runtime. `↓` enters the track list and
 `↑`/`↓` walk it; `enter` plays the highlighted track and `q` queues it, just
 like a search result. `←` closes the panel, and details are cached for the
-session. `esc` closes, and `ctrl+u` clears the query. Search is
-not a download action — playing a result does not add it to your downloads.
-With offline mode on (`o`), search matches only what is stored on the device.
-Downloaded rows come from the profile the TUI drives; the startup check imports
-new downloads from your Chrome profile into the headless player automatically.
+session. `esc` closes, and `ctrl+u` clears the query. With the result list
+focused, `D` downloads the highlighted row: a song, an album or a playlist in
+full, or the track selected in a details panel. The exact track gets its `💾`
+badge and is immediately usable in offline mode. If Chrome is quit, the same
+item is also pushed into Chrome's official downloads in the background; if
+Chrome is open, the header shows `↑ N TO CHROME` and `ytm sync --to-chrome`
+catches up once it is closed. Playing a result still does not download it — only
+`D` does. If the app's search only offers a different release of the same song,
+that release is downloaded, the status says `saved a matching version`, and the
+returned search shows the downloaded release under its own `💾` row.
+With offline mode on (`o`), search matches only what is stored on the device,
+so `D` has nothing new to fetch there.
 
 The visualizer reads the page's `<video>` element through a WebAudio analyser
 injected into Chrome, so the foreground motion follows the actual mix rather
@@ -236,11 +259,19 @@ than an animation. The player page samples the current cover art at up to 2000px
 (the image host usually caps it around 1440px) into a detail-preserving 480×240
 grid, which is drawn as static braille artwork. The lower part of the stage is
 the audio visualizer, drawn over the art with a transparent background. `v`
-cycles spectrum bars, mirrored bars and audio dots. Its palette cycles through
+cycles the full set of styles. Its palette cycles through
 the cover's most prominent colours (a coloured accent wins over a white or black
 background), with a lightness that keeps the glyphs legible against the art.
 Audio energy drives the cycle: louder passages advance it faster and widen the
-cross-fade so colours mix continuously. The visualizer glyphs are actual voxel
+cross-fade so colours mix continuously. By default the style follows the song:
+the stage tracks short, medium and long energy windows, plus beat density and
+brightness, to tell an intro from a chorus from a breakdown, and morphs to a
+suited style when the passage changes. The cover only provides a cold-start
+guess until there is enough audio. Switches are confirmed over a few seconds,
+respect a dwell time and are capped per track, so the stage follows the
+arrangement instead of flickering. Press `v` to take over manually and `a` to
+return to automatic; `--vis bars` starts on a fixed style, `--vis auto` (the
+default) follows the song. The visualizer glyphs are actual voxel
 particles: moving the mouse through them scatters them in every direction and
 they spring back into place. The artwork behind stays still. The TUI captures
 SGR mouse motion while it runs, so hold
@@ -281,24 +312,35 @@ most downloads, and leftover ids are looked up individually — then cached in
 large import takes a few seconds; later runs reuse the cache. If the API is
 unreachable, the result lists the stored IDs.
 
-Downloads belong to one profile and Google does not sync them between profiles.
-
-To let the headless player use the downloads you already have in Chrome, import
-them:
+Downloads belong to one profile, and Google does not sync them between
+profiles. `ytm sync` keeps the two stores in step without silently dropping a
+download:
 
 ```bash
-ytm sync                 # clone Chrome's download store into the headless player
-ytm sync --auto          # only when Chrome has downloads the player does not
+ytm sync                 # import Chrome's new downloads; push player-only ones first when Chrome is quit
+ytm sync --auto          # background check at TUI startup: import only, never push
+ytm sync --status        # player vs Chrome, both directions
+ytm sync --to-chrome     # push player-only downloads into Chrome (quit Chrome first)
+ytm sync --pull-only     # only import; leave player-only downloads pending
+ytm sync --force         # allow an import that drops player-only downloads
 ytm tui --sync           # force a background import when the TUI starts
 ```
 
-`ytm sync` only reads the Chrome profile. It stops the headless player, replaces
-its YouTube Music IndexedDB and media store with a snapshot of Chrome's, and
-starts it again. On APFS the (multi-GB) media store is cloned, so the import is
-fast and shares disk blocks. Run it again after downloading new music in Chrome;
-the snapshot is not live. Use `--source chrome-profile` to inspect Chrome's
-store without importing it. The import replaces the headless store rather than
-merging, so downloads made only in the headless player are not kept.
+An import stops the headless player, replaces its IndexedDB and media store with
+a snapshot of Chrome's, and starts it again. On APFS the multi-GB media store is
+cloned, so it is fast and shares disk blocks. The snapshot is not live, so run
+`ytm sync` again after downloading in Chrome.
+
+A pull is only allowed when the player holds nothing Chrome lacks. If both sides
+have new downloads, `ytm sync` pushes the player-only ones to Chrome first (when
+Chrome is quit) and then imports; if Chrome is open, it reports them as pending
+instead. Pushing replays the app's own Download action in your real Chrome
+profile, so the files land in the official Chrome downloads exactly as if you
+had clicked Download there. It needs Chrome to be quit: ytm refuses to write the
+profile while Chrome is running and cleans up stale singleton files. `--auto`
+never pushes a whole backlog at startup; pressing `D` pushes one item, and `ytm
+sync --to-chrome` does the rest. Use `--source chrome-profile` to inspect Chrome's
+store without importing it.
 
 ## Offline mode
 
@@ -354,9 +396,9 @@ with no window open:
 | Switch | Tap | Hold |
 | --- | --- | --- |
 | Speed | slower: 100 → 75 → 50 → 35 → 20% | back to 100% |
-| Loop | repeat the track | repeat off |
-| Back | back 5 seconds | back to the start |
-| Play/Pause | play / pause | normal speed, then play |
+| Loop | 1st: loop start, 2nd: loop end, 3rd: clear | repeat the track on/off |
+| Back | back 5 seconds | back to the start (of the loop, if set) |
+| Play/Pause | play / pause | normal speed, loop off, then play |
 | Forward | forward 5 seconds | forward 15 seconds |
 
 ```bash
@@ -370,7 +412,21 @@ ytm rate 125%                                # playback speed (what Speed uses)
 Actions: `toggle`, `play`, `pause`, `next`, `prev`, `like`, `unlike`,
 `seek_back`, `seek_forward`, `seek_back_far`, `seek_forward_far`, `restart`,
 `speed_down`, `speed_up`, `speed_reset`, `play_normal`, `repeat_one`,
-`repeat_off`.
+`repeat_off`, `repeat_toggle`, `loop`, `loop_clear`.
+
+The section loop also works without the pedal, and lives in the player, so it
+keeps going after the CLI exits and clears itself when the track changes:
+
+```bash
+ytm loop                 # status
+ytm loop mark            # same as a Loop tap: start, then end, then clear
+ytm loop set 1:00 1:30   # loop an exact section (also +0 +10, 50% 60%)
+ytm loop clear
+```
+
+`ytm listen --calibrate` walks through every switch on a drawing of the pedal
+(tap, hold and the mode combos) and saves the raw HID reports to
+`~/Library/Application Support/ytm/pedal-calibration.json`.
 
 The defaults assume **Video Control mode**, the pedal's default: hold Speed and
 Forward, then tap Back to return to it (hold Speed and Forward, tap Play/Pause
@@ -379,9 +435,12 @@ chords: run `ytm listen --learn`, press each switch, and pass what you see to
 `--map`. A mode switch itself shows up as a multi-key chord such as
 ``ctrl+`+ctrl+,``.
 
-While it runs, `ytm listen` remaps that device's keys to `F13`–`F24` with
-`hidutil`, so chords like `Ctrl+K` never reach the frontmost app (in Chrome that
-would open the address bar). It reads the original chord from the device and
+While it runs, `ytm listen` uses `hidutil` to map that device's keys and its
+modifiers to "no key", so chords like `Ctrl+K` never reach the frontmost app (in
+Chrome that would open the address bar; in a terminal `Ctrl+]` would scroll the
+history). Spare keys are not silent enough: F14/F15 change the screen
+brightness, and a terminal turns `Ctrl+F20` into cursor keys. Only your pedal is
+affected, never the built-in keyboard. It reads the original chord from the device and
 restores the mapping on exit. Match a different device with `--device <name>`;
 `--no-remap` leaves the chords visible to other apps.
 
@@ -411,7 +470,13 @@ helper path and connected pedal.
   (or you hear ads on a Premium account), run `ytm browser login` once and sign
   in in the window it opens. From then on the profile keeps its own session, and
   `ytm` stops overwriting it with Chrome's copy.
-- Downloads remain device/profile-specific; they do not sync to other devices.
+- Downloads remain device/profile-specific. ytm can copy them between the
+  headless player and your Chrome profile, but it cannot put them on another
+  device or phone.
+- Pushing downloads into Chrome launches a hidden Chrome on your real profile,
+  so Chrome must be quit; `ytm sync --to-chrome` refuses while it is running.
+  The TUI pushes the item you just downloaded with `D` automatically when Chrome
+  is closed and otherwise shows `↑ N TO CHROME`.
 - Headless playback is the same ad-supported player, so a free account still
   hears ads; a Premium account only stays ad-free while the private profile is
   signed in.
@@ -425,6 +490,8 @@ src/
   bridge.ts          tab backend: AppleScript → execute javascript
   api.ts             youtubei.js / ytmusic-api wrappers
   client.ts          playback + download actions (async, backend-agnostic)
+  download.ts        search-row target resolution + app Download action
+  sync.ts            player/Chrome download diff, safe import and push
   time.ts            seek/time parsing (unit tested)
   cli.ts             commander entrypoint
   tui/

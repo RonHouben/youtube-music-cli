@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createDecipheriv, pbkdf2Sync } from 'node:crypto';
 import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const DEFAULT_PROFILE = join(
@@ -66,6 +66,16 @@ export interface ChromeCookie {
 
 export function chromeProfileDir(): string {
   return process.env.YTM_CHROME_PROFILE ?? DEFAULT_PROFILE;
+}
+
+/**
+ * The `--user-data-dir` that owns a Chrome profile directory. ytm works with
+ * `.../Chrome/Default`, while Chrome itself is launched with `.../Chrome`.
+ */
+export function chromeUserDataDir(profile = chromeProfileDir()): string {
+  return /(?:^|\/)(?:Default|Profile \d+|Guest Profile|System Profile)$/.test(profile)
+    ? dirname(profile)
+    : profile;
 }
 
 export function readChromeCookies(hostLike = '%youtube.com'): ChromeCookie[] {

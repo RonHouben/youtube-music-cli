@@ -241,6 +241,35 @@ test('every visualizer style paints over a blank cover', () => {
   }
 });
 
+test('visualizer modes cross-fade into each other', () => {
+  const scene = new Visualizer();
+  scene.setGrid({ cols: 1, rows: 1, cells: [{ ch: ' ', fg: '#000000' }] });
+  const freq = new Array(128).fill(0).map((_, i) => Math.max(0, 200 - i * 2));
+  const wave = new Array(128).fill(0).map((_, i) => Math.round(128 + Math.sin(i / 4) * 90));
+
+  scene.setMode('bars', { morph: false });
+  for (let i = 0; i < 10; i++) scene.update(0.05, freq, true, wave, wave, wave);
+
+  scene.setMode('dots', { duration: 1 });
+  assert.ok(scene.morphing);
+  for (let i = 0; i < 12; i++) scene.update(0.05, freq, true, wave, wave, wave);
+  const mid = new Canvas(60, 24);
+  scene.draw(mid, 0, 0, 60, 24);
+  const blocks = mid.cells.filter((cell) =>
+    '▁▂▃▄▅▆▇█▔'.includes(cell.ch),
+  ).length;
+  const braille = mid.cells.filter((cell) => {
+    const code = cell.ch.charCodeAt(0);
+    return code >= 0x2800 && code <= 0x28ff;
+  }).length;
+  assert.ok(blocks > 0, 'the outgoing bars are still visible');
+  assert.ok(braille > 0, 'the incoming dots have started to appear');
+
+  for (let i = 0; i < 20; i++) scene.update(0.05, freq, true, wave, wave, wave);
+  assert.equal(scene.morphing, false);
+  assert.equal(scene.modeId, 'dots');
+});
+
 test('braille visualizers keep the artwork visible behind them', () => {
   const scene = new Visualizer();
   const cols = 40;
@@ -256,8 +285,8 @@ test('braille visualizers keep the artwork visible behind them', () => {
     .map((_, i) => Math.round(128 + Math.sin(i / 5) * 80));
 
   for (let m = 0; m < MODES.length; m++) {
-    if (m > 0) scene.cycleMode();
     const mode = MODES[m];
+    scene.setMode(mode.id, { morph: false });
     // Solid block bars intentionally cover the band they occupy.
     if (mode.id === 'bars' || mode.id === 'mirror') continue;
 

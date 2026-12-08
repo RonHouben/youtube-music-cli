@@ -4,10 +4,43 @@
 
 ### Fixed
 
+- `ytm listen` no longer leaks pedal keys into the frontmost app: the pedal's
+  keys and modifiers are mapped to "no key" instead of F13–F24, which dimmed the
+  screen (F14) and scrolled terminal history (Ctrl+F20).
 - TUI colour runs now reset the previous ANSI background before applying a new
   style, so the stage artwork no longer tints the queue separator or queue rows.
+- Search now waits for the new query's result rows instead of reusing the
+  previous query's list, and a song download only matches playable rows with a
+  real title match. This prevents a download from hitting a stale album,
+  playlist or a different song.
+- Download menus now recognise the app's "Downloaded" and "Delete from
+  downloads" states and click the visible entry rather than a hidden one.
 
 ### Added
+
+- Vidami Blue pedal: the Loop switch is now a real A–B section loop (tap for
+  start, end, clear) kept inside the player, and `ytm loop status|mark|set|clear`
+  does the same from the shell. Holding Loop toggles repeat for the track,
+  holding Back returns to the loop start, and holding Play/Pause also clears the
+  loop. `ytm listen --calibrate` draws the pedal from above, lights the switch to
+  tap or hold, and records the raw HID reports (`hid-listen --raw`).
+
+- Press `D` on a focused search result (or a track in its details panel) to
+  download it into the player: songs, albums, playlists and individual tracks,
+  with a `💾` badge and an immediate offline index update. `ytm download
+  song|album|playlist <query>` exposes the same actions from the shell. If the
+  app only offers a different release of the same song, the matching release is
+  downloaded and reported.
+- `ytm sync` is now two-way and safe: it diffs the player and Chrome stores,
+  never replaces a player store that holds downloads Chrome lacks, and can push
+  those downloads into Chrome by replaying the app's own Download action on the
+  real Chrome profile. New `--status`, `--to-chrome`, `--pull-only`, `--force`,
+  `--only` and `--limit` options. Pushing requires Chrome to be quit and cleans
+  up stale singleton files; a consent page is handled automatically.
+- After `D`, the TUI pushes that exact item into Chrome in the background when
+  Chrome is closed. With Chrome open it shows `↑ N TO CHROME` and the item is
+  picked up by `ytm sync --to-chrome` later. `--auto` at TUI startup only
+  imports and never pushes a backlog.
 
 - The TUI stage is now static braille album art with a foreground three-mode
   audio visualizer drawn over the lower part of the artwork: spectrum bars,

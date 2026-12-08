@@ -36,6 +36,15 @@ they work without any browser.
 - Download commands need album menus to render; in `--tab` mode that means the
   tab is brought to the front, so `download missing` holds focus while it runs.
   The headless backend does not need focus.
+- In the TUI, `D` downloads the highlighted search row (or a track in its
+  details panel). It only works while the result list has focus, not while
+  typing.
+- Pushing downloads into the Chrome profile needs Chrome to be quit: `ytm sync
+  --to-chrome` refuses while it is running. The TUI pushes the exact item you
+  pressed `D` on automatically when Chrome is closed; otherwise it shows an
+  `↑ N TO CHROME` badge.
+- `ytm sync` never replaces a player store that holds downloads Chrome lacks;
+  it pushes them first when Chrome is closed or reports them as pending.
 - `ytm seek` sets the player's `currentTime`; it accepts seconds (`90`), `m:ss`,
   `h:mm:ss`, relative (`+15`, `-15`) and percentages (`50%`).
 - Exit code 1 plus `{ "error": "…" }` on stderr means failure (`error: …` with
@@ -51,6 +60,7 @@ ytm pause | resume | toggle | stop | next | prev | now
 ytm like | unlike | shuffle on | repeat all
 ytm rate [100|75%|up|down]        # playback speed
 ytm seek 1:30 | +15 | -15 | 50%
+ytm loop set 1:00 1:30 | mark | clear   # A–B section loop
 
 ytm search "cool jazz" --kind albums
 ytm library albums
@@ -60,11 +70,17 @@ ytm queue list | add "Pink Moon"
 
 ytm download missing --dry-run
 ytm download missing --limit 10
+ytm download song "So What"        # one song into the player
+ytm download album "Kind Of Blue"  # an album
+ytm download playlist "Jazz"       # a playlist
 ytm download status
 ytm downloads                     # offline albums/tracks on this device
+ytm sync --status                 # what each profile has, both directions
+ytm sync --to-chrome              # push player-only downloads into Chrome
 
 ytm browser start | stop | status  # headless player lifecycle
 ytm listen                         # Vidami Blue foot pedal → playback
+ytm listen --calibrate             # guided capture of every pedal switch
 ytm tui                            # full-screen player; `/` searches
 ytm doctor
 ```
@@ -85,14 +101,22 @@ ytm doctor
   panel with every track of an album/playlist; `↓` enters that track list and
   `↑`/`↓` walk it, with `enter`/`q` playing or queueing the highlighted track.
   `←` closes the panel, `↑` past the top returns to typing, and `esc` closes.
-  Offline mode limits it to downloaded rows, and it never downloads from the
-  result list.
+  With the result list focused, `D` downloads the highlighted row (or the track
+  selected in the details panel): songs first, albums/playlists in full. A
+  downloaded row shows `💾`; if Chrome is closed the item is also pushed into
+  Chrome's official downloads. Offline mode limits it to downloaded rows.
 - "my Chrome downloads are missing from the CLI/TUI" → YouTube Music keeps
   downloads per browser profile. Run `ytm sync` (or use the TUI, which runs
   `ytm sync --auto` in the background at startup and shows CHECKING/SYNCING) to
-  copy Chrome's store into the headless player; re-run it after downloading more
-  in Chrome. `--tab` would use Chrome directly but needs JavaScript from Apple
-  Events, which recent Chrome often refuses.
+  copy Chrome's store into the headless player; it only imports when the player
+  has nothing Chrome lacks, otherwise it reports pending. Re-run it after
+  downloading more in Chrome. `--tab` would use Chrome directly but needs
+  JavaScript from Apple Events, which recent Chrome often refuses.
+- "get downloads from the TUI into the official Chrome app" → quit Chrome, then
+  run `ytm sync --to-chrome` (or `ytm sync`, which pushes first when Chrome is
+  closed). The TUI already does this per item after `D` when Chrome is quit;
+  with Chrome open it shows `↑ N TO CHROME` until the next push. `ytm sync
+  --status` shows both directions.
 - "download everything missing" → dry-run first, report the count, then run it
   and report the stats.
 - "is <album> downloaded?" → `ytm album state "<album>"`.
@@ -106,6 +130,9 @@ ytm doctor
 - "my foot pedal does nothing" (Vidami Blue) → `ytm listen --learn` to see the
   chord a pedal sends, then `ytm listen` (or `--map`) to act on it. The pedal is
   a HID keyboard, not a media remote; `native/hid-listen.swift` reads it.
+  `ytm listen --calibrate` draws the pedal and walks through every switch.
+- "loop this part" / "practice 1:00 to 1:30" → `ytm loop set 1:00 1:30`;
+  `ytm loop clear` ends it. The Loop switch does the same in three taps.
 - "signed out", "not signed in", or ads on a Premium account → `ytm browser login`
   and sign in in the window it opens. Never re-copy Chrome's cookies over a
   profile that has its own session; that is what logs it out.
@@ -114,7 +141,8 @@ ytm doctor
 
 ```
 src/        CLI implementation (cdp.ts = headless backend, bridge.ts = tab backend,
-            hid.ts = foot pedal listener + hidutil remap, tui/ = full-screen player)
+            hid.ts = foot pedal listener + hidutil remap, pedal-guide.ts = calibration,
+            loop.ts = A–B section loop, tui/ = full-screen player)
 native/     hid-listen.swift, the HID reader built by `npm run build:native`
 scripts/    packaging (CLI .pkg with an embedded Node runtime)
 skills/     portable AI skill(s)

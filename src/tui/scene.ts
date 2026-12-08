@@ -130,6 +130,14 @@ export class Visualizer {
   private smooth = new Float32Array(128);
   private peaks = new Float32Array(0);
   private modeIndex = 0;
+  private fromIndex: number | null = null;
+  private transition = 1;
+  private morphSec = 1.4;
+  private pending: { index: number; duration: number; since: number } | null = null;
+  private mask = new Float32Array(0);
+  private readonly bandCanvases: Array<Canvas | null> = [null, null];
+  private readonly stageCanvases: Array<Canvas | null> = [null, null];
+  private mixCanvas: Canvas | null = null;
   private pointer: { x: number; y: number; at: number } | null = null;
   private dots: Dot[] = [];
   private spawnAcc = 0;
@@ -162,7 +170,6 @@ export class Visualizer {
     secondary: THEME.violet,
   };
 
-  private layer: Canvas | null = null;
   private voxX = new Float32Array(0);
   private voxY = new Float32Array(0);
   private voxVX = new Float32Array(0);
@@ -191,9 +198,42 @@ export class Visualizer {
     return MODES[this.modeIndex].name;
   }
 
+  get modeId(): VisualizerMode {
+    return MODES[this.modeIndex].id;
+  }
+
+  /** True while the outgoing and incoming modes are still blended. */
+  get morphing(): boolean {
+    return this.fromIndex !== null && this.transition < 1;
+  }
+
   cycleMode(delta = 1): string {
-    this.modeIndex = (this.modeIndex + delta + MODES.length) % MODES.length;
-    this.clearMotion();
+    const index = (this.modeIndex + delta + MODES.length) % MODES.length;
+    this.beginMorph(index, true, 1.1);
+    return this.modeName;
+  }
+
+  /**
+   * Switch modes. With `morph`, the two are cross-faded for `duration`
+   * seconds; with `onBeat`, the fade waits for the next detected beat.
+   */
+  setMode(
+    id: VisualizerMode,
+    opts: { morph?: boolean; duration?: number; onBeat?: boolean } = {},
+  ): string {
+    const index = MODES.findIndex((mode) => mode.id === id);
+    if (index < 0) return this.modeName;
+    if (index === this.modeIndex && this.fromIndex === null) {
+      this.pending = null;
+      return this.modeName;
+    }
+    const duration = Math.max(0.3, opts.duration ?? 1.4);
+    if (opts.onBeat && this.playing) {
+      this.pending = { index, duration, since: this.time };
+      return MODES[index].name;
+    }
+    this.pending = null;
+    this.beginMorph(index, opts.morph ?? true, duration);
     return this.modeName;
   }
 
@@ -262,6 +302,19 @@ export class Visualizer {
       this.lastBeat = this.time;
     }
     this.beat = Math.max(0, this.beat - this.dt * 3.2);
+
+    if (this.pending) {
+      // Land a drop on a beat, but don't wait forever in quiet passages.
+      if (this.beat > 0.55 || this.time - this.pending.since > 1.2 || !this.playing) {
+        const next = this.pending;
+        this.pending = null;
+        this.beginMorph(next.index, true, next.duration);
+      }
+    }
+    if (this.transition < 1) {
+      this.transition = Math.min(1, this.transition + this.dt / this.morphSec);
+      if (this.transition >= 1) this.fromIndex = null;
+    }
   }
 
   draw(cv: Canvas, x: number, y: number, w: number, h: number) {
@@ -271,51 +324,218 @@ export class Visualizer {
     this.refreshPalette();
     if (h < 5) return;
 
-    const mode = MODES[this.modeIndex];
-    const full = 'full' in mode && mode.full;
-    const bandH = full ? h : Math.max(3, Math.min(12, Math.round(h * 0.3), h - 1));
-    const bandTop = full ? 0 : h - bandH;
-    const layer = this.ensureLayer(w, bandH);
-    layer.clear();
-
-    switch (mode.id) {
-      case 'bars':
-        this.drawBars(layer, w, bandH);
-        break;
-      case 'mirror':
-        this.drawMirror(layer, w, bandH);
-        break;
-      case 'dots':
-        this.drawDots(layer, w, bandH);
-        break;
-      case 'scope':
-        this.drawScope(layer, w, bandH);
-        break;
-      case 'radial':
-        this.drawRadial(layer, w, bandH);
-        break;
-      case 'flow':
-        this.drawFlow(layer, w, bandH);
-        break;
-      case 'orbit':
-        this.drawOrbit(layer, w, bandH);
-        break;
-      case 'rain':
-        this.drawRain(layer, w, bandH);
-        break;
-      case 'lissajous':
-        this.drawLissajous(layer, w, bandH);
-        break;
+    const incoming = this.renderMode(this.modeIndex, w, h, 0);
+    let layer = incoming;
+    if (this.transition < 1 && this.fromIndex !== null) {
+      const outgoing = this.renderMode(this.fromIndex, w, h, 1);
+      layer = this.blendLayers(outgoing, incoming, smoothstep(this.transition), w, h);
     }
 
+    const { bandH, bandTop } = this.modeGeometry(this.modeIndex, w, h);
     const pointer = this.pointerInBand(w, h, bandTop);
-    this.updateVoxels(w, bandH, bandTop, pointer);
-    this.drawVoxels(cv, layer, x, y, w, h, bandTop);
+    this.updateVoxels(w, h, 0, pointer);
+    this.drawVoxels(cv, layer, x, y, w, h, 0);
   }
 
   /** Reset transient motion (used when switching to a new track or mode). */
   reset() {
     this.clearMotion();
+    this.fromIndex = null;
+    this.transition = 1;
+    this.pending = null;
+  }
+
+  private beginMorph(index: number, morph: boolean, duration: number) {
+    if (index === this.modeIndex && this.fromIndex === null) return;
+    this.pending = null;
+    this.resetModeState(index);
+    if (!morph) {
+      this.modeIndex = index;
+      this.fromIndex = null;
+      this.transition = 1;
+      this.clearMotion();
+      return;
+    }
+    // A switch during an existing fade starts from what is currently on screen.
+    this.fromIndex = this.modeIndex === index ? null : this.modeIndex;
+    this.modeIndex = index;
+    this.transition = this.fromIndex === null ? 1 : 0;
+    this.morphSec = Math.max(0.3, duration);
+    this.mask = new Float32Array(0);
+  }
+
+  /** Clear only the incoming mode's transient state, so the outgoing keeps moving. */
+  private resetModeState(index: number) {
+    switch (MODES[index].id) {
+      case 'dots':
+        this.dots = [];
+        this.spawnAcc = 0;
+        break;
+      case 'scope':
+        this.scopeDots = null;
+        this.scopeY = new Float32Array(0);
+        break;
+      case 'radial':
+        this.radialDots = null;
+        this.radialR = new Float32Array(0);
+        this.radialTarget = new Float32Array(0);
+        break;
+      case 'flow':
+        this.flow = [];
+        break;
+      case 'orbit':
+        this.orbits = [];
+        this.orbitR = new Float32Array(0);
+        break;
+      case 'rain':
+        this.rain = [];
+        this.rainW = 0;
+        break;
+      case 'lissajous':
+        this.lissX = new Float32Array(0);
+        this.lissY = new Float32Array(0);
+        break;
+      default:
+        break;
+    }
+  }
+
+  private modeGeometry(index: number, w: number, h: number) {
+    const mode = MODES[index];
+    const full = 'full' in mode && mode.full;
+    const bandH = full ? h : Math.max(3, Math.min(12, Math.round(h * 0.3), h - 1));
+    return { full, bandH, bandTop: full ? 0 : h - bandH };
+  }
+
+  private scratchBand(slot: 0 | 1, w: number, h: number): Canvas {
+    let cv = this.bandCanvases[slot];
+    if (!cv || cv.w !== w || cv.h !== h) {
+      cv = new Canvas(w, h);
+      this.bandCanvases[slot] = cv;
+    }
+    return cv;
+  }
+
+  private scratchStage(slot: 0 | 1, w: number, h: number): Canvas {
+    let cv = this.stageCanvases[slot];
+    if (!cv || cv.w !== w || cv.h !== h) {
+      cv = new Canvas(w, h);
+      this.stageCanvases[slot] = cv;
+    }
+    return cv;
+  }
+
+  /**
+   * Paint one mode into a full-stage canvas. Band modes are drawn into their
+   * usual strip and copied to the bottom; full modes already fill the stage.
+   */
+  private renderMode(index: number, w: number, h: number, slot: 0 | 1): Canvas {
+    const { full, bandH, bandTop } = this.modeGeometry(index, w, h);
+    const band = this.scratchBand(slot, w, bandH);
+    band.clear();
+    switch (MODES[index].id) {
+      case 'bars':
+        this.drawBars(band, w, bandH);
+        break;
+      case 'mirror':
+        this.drawMirror(band, w, bandH);
+        break;
+      case 'dots':
+        this.drawDots(band, w, bandH);
+        break;
+      case 'scope':
+        this.drawScope(band, w, bandH);
+        break;
+      case 'radial':
+        this.drawRadial(band, w, bandH);
+        break;
+      case 'flow':
+        this.drawFlow(band, w, bandH);
+        break;
+      case 'orbit':
+        this.drawOrbit(band, w, bandH);
+        break;
+      case 'rain':
+        this.drawRain(band, w, bandH);
+        break;
+      case 'lissajous':
+        this.drawLissajous(band, w, bandH);
+        break;
+    }
+    if (full) return band;
+
+    const stage = this.scratchStage(slot, w, h);
+    stage.clear();
+    for (let row = 0; row < bandH; row++) {
+      const src = row * w;
+      const dst = (bandTop + row) * w;
+      for (let col = 0; col < w; col++) {
+        stage.cells[dst + col] = band.cells[src + col];
+      }
+    }
+    return stage;
+  }
+
+  /** Cross-fade two rendered modes into one stage layer. */
+  private blendLayers(a: Canvas, b: Canvas, t: number, w: number, h: number): Canvas {
+    if (!this.mixCanvas || this.mixCanvas.w !== w || this.mixCanvas.h !== h) {
+      this.mixCanvas = new Canvas(w, h);
+    }
+    const out = this.mixCanvas;
+    out.clear();
+    const mask = this.dissolveMask(w, h);
+    const n = w * h;
+    for (let i = 0; i < n; i++) {
+      const ca = a.cells[i];
+      const cb = b.cells[i];
+      const aCh = ca?.ch ?? ' ';
+      const bCh = cb?.ch ?? ' ';
+      const aEmpty = aCh === ' ' || aCh === '';
+      const bEmpty = bCh === ' ' || bCh === '';
+      if (aEmpty && bEmpty) continue;
+      const pickB = mask[i] < t;
+
+      // Braille is a bitmask, so the two patterns can grow into each other
+      // instead of one replacing the other cell by cell.
+      if (!aEmpty && !bEmpty && isBraille(aCh) && isBraille(bCh)) {
+        const ch = String.fromCharCode(
+          0x2800 |
+            ((aCh.charCodeAt(0) - 0x2800) | (bCh.charCodeAt(0) - 0x2800)),
+        );
+        const base = pickB ? cb : ca;
+        const fg =
+          ca.style?.fg && cb.style?.fg
+            ? lerpHex(ca.style.fg, cb.style.fg, t)
+            : base.style?.fg;
+        out.cells[i] = { ch, style: fg ? { ...base.style, fg } : base.style };
+        continue;
+      }
+
+      const cell = pickB ? cb : ca;
+      if (!cell || cell.ch === ' ' || cell.ch === '') continue;
+      let style = cell.style;
+      if (!aEmpty && !bEmpty && ca.style?.fg && cb.style?.fg) {
+        style = { ...style, fg: lerpHex(ca.style.fg, cb.style.fg, t) };
+      }
+      out.cells[i] = { ch: cell.ch, style };
+    }
+    return out;
+  }
+
+  /** Stable per-cell noise, biased so the incoming mode rises from the bottom. */
+  private dissolveMask(w: number, h: number): Float32Array {
+    if (this.mask.length !== w * h) {
+      this.mask = new Float32Array(w * h);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const raw = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
+          const noise = raw - Math.floor(raw);
+          const rise = 1 - y / Math.max(1, h - 1);
+          this.mask[y * w + x] = noise * 0.8 + rise * 0.2;
+        }
+      }
+    }
+    return this.mask;
   }
 
   private clearMotion() {
@@ -326,13 +546,6 @@ export class Visualizer {
     this.voxY.fill(0);
     this.voxVX.fill(0);
     this.voxVY.fill(0);
-  }
-
-  private ensureLayer(w: number, h: number): Canvas {
-    if (!this.layer || this.layer.w !== w || this.layer.h !== h) {
-      this.layer = new Canvas(w, h);
-    }
-    return this.layer;
   }
 
   /**

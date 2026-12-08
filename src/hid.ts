@@ -30,6 +30,9 @@ export const ACTIONS = [
   'play_normal',
   'repeat_one',
   'repeat_off',
+  'repeat_toggle',
+  'loop',
+  'loop_clear',
 ] as const;
 
 export type PedalAction = (typeof ACTIONS)[number];
@@ -39,20 +42,22 @@ export type PedalAction = (typeof ACTIONS)[number];
  * Loop, Back, Play/Pause, Forward — each send one chord on tap and a different
  * one on hold, and all of them arrive as Ctrl chords rather than media keys.
  * The actions follow what the switches do on a lesson video: scrub 5 seconds,
- * restart, and change playback speed.
+ * restart, change playback speed and loop a section. Tap and hold chords were
+ * confirmed on a real pedal with `ytm listen --calibrate`.
  * https://vidami.com/pages/vidami-blue-user-manual
  */
 export const DEFAULT_MAP: Record<string, PedalAction> = {
   // Speed: cycle 100/75/50/35/20 %; hold to return to normal speed.
   'ctrl+`': 'speed_down',
   'ctrl+.': 'speed_reset',
-  // Loop: YouTube Music has no section loop, so the closest is repeat.
-  'ctrl+;': 'repeat_one',
-  'ctrl+/': 'repeat_off',
-  // Back: 5 seconds back; hold to go to the start.
+  // Loop: tap marks the start, then the end, then clears (A–B loop). Hold is
+  // not used by the pedal itself, so it toggles repeat for the whole track.
+  'ctrl+;': 'loop',
+  'ctrl+/': 'repeat_toggle',
+  // Back: 5 seconds back; hold to go to the start (of the loop, if one is set).
   'ctrl+[': 'seek_back',
   'ctrl+p': 'restart',
-  // Play/Pause; hold also clears speed, as the pedal does.
+  // Play/Pause; hold clears speed and the loop, as the pedal does.
   'ctrl+k': 'toggle',
   'ctrl+\\': 'play_normal',
   // Forward: 5 seconds on; hold to jump further.
@@ -64,8 +69,8 @@ export const DEFAULT_MAP: Record<string, PedalAction> = {
 export const DEFAULT_MAP_SHIFT: Record<string, PedalAction> = {
   'shift+`': 'speed_down',
   'shift+.': 'speed_reset',
-  'shift+;': 'repeat_one',
-  'shift+/': 'repeat_off',
+  'shift+;': 'loop',
+  'shift+/': 'repeat_toggle',
   'shift+[': 'seek_back',
   'shift+p': 'restart',
   'shift+k': 'toggle',
@@ -191,8 +196,8 @@ export function listPedals(device = 'Vidami', timeoutMs = 4000): Promise<string[
 //
 // The pedal sends plain key chords, so whatever app is in front also sees them
 // (Ctrl+K opens Chrome's address bar, Ctrl+P the print dialog). `hidutil` can
-// rewrite the usages per device: the system then delivers harmless F13-F19
-// while the raw HID reports - what hid-listen reads - keep the original chord.
+// rewrite the usages per device: the system then delivers nothing while the
+// raw HID reports - what hid-listen reads - keep the original chord.
 
 const KEY_USAGE: Record<string, number> = (() => {
   const table: Record<string, number> = {};
@@ -231,10 +236,34 @@ export function usageOf(chord: string): number | null {
   return KEY_USAGE[key] ?? null;
 }
 
-/** Unused function keys: macOS and most apps leave them alone. */
-const SAFE_KEYS = [
-  0x68, 0x69, 0x6a, 0x6b, 0x6c, 0x6d, 0x6e, 0x6f, 0x70, 0x71, 0x72, 0x73,
-]; // F13-F24
+/**
+ * Where remapped pedal keys go: usage 0, "no event". hid-listen reads the
+ * original chord from the raw report, so the system needs nothing at all.
+ * (Mapping to a spare key such as F13-F24 still reached apps: F14/F15 are
+ * display brightness, and a terminal turns Ctrl+F20 into an escape sequence
+ * that Claude Code and shells read as cursor keys.)
+ */
+export const SINK_USAGE = 0x00;
+
+/** Left/right Ctrl, Shift, Alt and Cmd: the pedal's modifiers go to the sink too. */
+const MODIFIER_USAGES = [0xe0, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7];
+
+/** hidutil mappings that silence each chord's key and every modifier. */
+export function remapEntries(chords: string[]) {
+  const usages = new Set<number>();
+  const skipped: string[] = [];
+  for (const chord of chords) {
+    const usage = usageOf(chord);
+    if (usage == null) skipped.push(chord);
+    else usages.add(usage);
+  }
+  if (usages.size) for (const m of MODIFIER_USAGES) usages.add(m);
+  const mappings = [...usages].map((usage) => ({
+    HIDKeyboardModifierMappingSrc: 0x700000000 + usage,
+    HIDKeyboardModifierMappingDst: 0x700000000 + SINK_USAGE,
+  }));
+  return { mappings, skipped };
+}
 
 const hidutil = (product: string, mappings: object[]) =>
   spawnSync(
@@ -254,22 +283,9 @@ export interface RemapResult {
   skipped: string[];
 }
 
-/** Send this device's pedal chords to F13-F19 so other apps ignore them. */
+/** Silence this device's pedal keys so other apps never see them. */
 export function applyRemap(product: string, chords: string[]): RemapResult {
-  const mappings: object[] = [];
-  const skipped: string[] = [];
-  for (const chord of chords) {
-    const usage = usageOf(chord);
-    const dst = SAFE_KEYS[mappings.length];
-    if (usage == null || dst == null) {
-      skipped.push(chord);
-      continue;
-    }
-    mappings.push({
-      HIDKeyboardModifierMappingSrc: 0x700000000 + usage,
-      HIDKeyboardModifierMappingDst: 0x700000000 + dst,
-    });
-  }
+  const { mappings, skipped } = remapEntries(chords);
   const res = hidutil(product, mappings);
   if (res.error) throw res.error;
   if (res.status !== 0) throw new Error(res.stderr.trim() || 'hidutil failed');

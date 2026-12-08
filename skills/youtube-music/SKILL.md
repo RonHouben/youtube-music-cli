@@ -44,8 +44,10 @@ ytm seek 1:30             # also: 90, +15, -15, 50%
 ytm shuffle on|off
 ytm repeat off|all|one
 ytm tui                   # full-screen player + visualizer (auto-syncs Chrome downloads)
-ytm sync                  # import Chrome's downloads into the headless player
-ytm sync --auto           # only if Chrome has new downloads
+ytm sync                  # import Chrome's downloads; push player-only items first if Chrome is quit
+ytm sync --auto           # only check/import; never push
+ytm sync --status         # what each profile has, in both directions
+ytm sync --to-chrome      # push player-only downloads into Chrome (quit Chrome first)
 ```
 
 Inspect:
@@ -71,13 +73,15 @@ Foot pedal (Vidami Blue: five switches, tap and hold; or any HID keyboard via
 ```bash
 ytm listen                    # speed/loop/back/play/forward → playback
 ytm listen --learn            # press a switch to print the chord it sends
+ytm listen --calibrate        # guided capture: draws the pedal, lights each switch
+ytm loop set 1:00 1:30        # A–B section loop (Loop switch: start, end, clear)
 ytm listen --map "ctrl+p=next,ctrl+,=next"
 ytm listen --preset shift     # firmware that sends Shift chords
 ytm rate 125%                 # playback speed
 ```
 The switches send key chords, not media keys. `ytm listen` reads the raw HID
-reports and also remaps that device's keys to F13-F24 while it runs so the
-chords do not reach the frontmost app. Defaults assume Video Control mode;
+reports and also silences that device's keys and modifiers with hidutil while
+it runs, so the chords do not reach the frontmost app. Defaults assume Video Control mode;
 run `ytm listen --learn` first, then `--map`. Needs Input Monitoring for the terminal.
 
 Queue (YouTube Music's own queue):
@@ -90,6 +94,9 @@ Downloads (offline library):
 ```bash
 ytm album download "Chet Baker Sings"
 ytm album remove "Chet Baker Sings"
+ytm download song "So What"
+ytm download album "Kind Of Blue"
+ytm download playlist "Jazz"
 ytm download missing --dry-run
 ytm download missing
 ytm download missing --limit 10
@@ -140,18 +147,20 @@ command fails and names the profile that does have them.
 - "Play X" → `ytm play "X"`. If the user means an album, use `--album`.
 - "Open a player in the terminal" / "show a visualizer" → `ytm tui` (interactive;
   only in a real terminal). Keys: space, n/p, ←/→, l, s, r, j/k, enter,
-  v/shift+v (visualizer styles), `/` (search), o (offline), q. The queue pane
+  v/shift+v (visualizer styles), a (auto visualizer on/off), `/` (search),
+  o (offline), q; `--vis auto|<mode>` picks the starting style. The queue pane
   hides tracks that already played and follows the current one; the mouse wheel
   over that pane scrolls its selection.
 - "Search while the TUI is open" → press `/`: live results over the catalog,
   library and downloads; enter queues the selection after the current item and
   starts it (albums/playlists in full) without replacing the queue. ↓ focuses
   the result list, where `q` appends the highlighted row to the end of the queue
-  without changing playback; `→` opens an inline details panel with every track
+  without changing playback; `D` downloads the highlighted row (or the track in
+  the details panel). `→` opens an inline details panel with every track
   of an album/playlist. ↓ enters the track list and ↑/↓ walk it; enter plays
   the highlighted track and q queues it; `←` closes the panel. ↑ past the top
   returns to typing; esc closes.
-  Offline mode limits it to downloaded rows, and results never download.
+  Offline mode limits it to downloaded rows.
 - "Play my <album>" → prefer `ytm album play` (library, not catalog search).
 - "What's playing?" → `ytm now`.
 - "Download all missing albums" → `ytm download missing --dry-run` first, report
@@ -163,8 +172,15 @@ command fails and names the profile that does have them.
   stored IDs; titles come from the player's downloads views.
 - "My Chrome downloads are missing from the CLI/TUI" → YouTube Music keeps
   downloads per browser profile. The TUI runs `ytm sync --auto` in the background
-  at startup (CHECKING/SYNCING badge); run `ytm sync` manually to import now.
-  `--tab` needs JavaScript from Apple Events, which recent Chrome refuses.
+  at startup (CHECKING/SYNCING badge); run `ytm sync` manually to import now. It
+  only imports when the player has nothing Chrome lacks, otherwise it reports
+  pending. `--tab` needs JavaScript from Apple Events, which recent Chrome
+  refuses.
+- "Get TUI downloads into Chrome" → quit Chrome, then `ytm sync --to-chrome`
+  (or `ytm sync`, which pushes player-only items first when Chrome is quit).
+  The TUI pushes the exact item you pressed `D` on automatically when Chrome is
+  closed; otherwise it shows `↑ N TO CHROME`. `ytm sync` never drops a
+  player-only download: it refuses to import over it unless `--force`.
 - For a specific album's download state, use `ytm album state`.
 - "Play offline" / "only my downloads" → add `--offline` (or `YTM_OFFLINE=1`);
   it filters search and library reads and refuses anything not downloaded. Do

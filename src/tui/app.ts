@@ -15,6 +15,11 @@ import {
 } from '../api.js';
 import { Canvas } from './canvas.js';
 import { THEME, Visualizer } from './scene.js';
+import {
+  artPrior,
+  VisualDirector,
+  type VisualizerChoice,
+} from './mood.js';
 import { fallbackArt, gridFromPixels, type ArtGrid } from './art.js';
 import { createMouseFilter, MOUSE_OFF, MOUSE_ON, type MouseEvent } from './mouse.js';
 import {
@@ -25,7 +30,14 @@ import {
   type PlayerProbe,
 } from './probe.js';
 import { loadOfflineLibrary, type OfflineReport } from '../offline.js';
-import { readSyncLock, readSyncState } from '../sync.js';
+import { chromeProfileInUse, readSyncLock, readSyncState } from '../sync.js';
+import {
+  describeTarget,
+  downloadTarget,
+  targetFromSearch,
+  targetKey,
+  type DownloadTarget,
+} from '../download.js';
 import {
   catalogResults,
   localResults,
@@ -61,6 +73,8 @@ export interface TuiOptions {
   offline?: boolean;
   /** true forces a Chrome download sync, false disables it; default checks. */
   sync?: boolean;
+  /** 'auto' follows the song's sections; a mode id keeps it fixed. */
+  visualizer?: VisualizerChoice;
 }
 
 interface QueueItem {
@@ -113,10 +127,10 @@ interface SearchState {
 type Tone = 'info' | 'ok' | 'alert';
 
 const keys =
-  'space play/pause  n/p track  <-> seek  l like  s shuffle  r repeat  j/k queue  enter play  / search  o online/offline  v vis  q quit';
+  'space play/pause  n/p track  <-> seek  l like  s shuffle  r repeat  j/k queue  enter play  / search  o online/offline  v vis  a auto  q quit';
 const keysMedium =
-  'space play  n/p skip  <-> seek  s shuf  r rep  j/k  / search  o off/on  v vis  q quit';
-const keysShort = 'space play  n/p skip  <->  / find  o off/on  v vis  q quit';
+  'space play  n/p skip  <-> seek  s shuf  r rep  j/k  / search  o off/on  v vis  a auto  q quit';
+const keysShort = 'space play  n/p skip  <->  / find  o off/on  v vis  a auto  q quit';
 
 /** First queue row worth showing: the current item, hiding already-played rows. */
 export function queueStartIndex(items: Array<{ current: boolean }>): number {
@@ -177,6 +191,10 @@ function clock(sec: number): string {
 
 const fg = (color: string, extra: Partial<Style> = {}): Style => ({ fg: color, ...extra });
 
+/** Header rows: title, spacer, artist/meta, the progress bar and the banner. */
+const HEADER_ROWS = 5;
+const BODY_TOP = HEADER_ROWS;
+
 export class Tui {
   private readonly canvas: Canvas;
   private readonly scene = new Visualizer();
@@ -204,9 +222,15 @@ export class Tui {
   private running = false;
   private offline = false;
   private offlineTracks: Set<string> | null = null;
+  private offlineAlbums: Set<string> | null = null;
   private offlineReport: OfflineReport | null = null;
   private offlinePromise: Promise<boolean> | null = null;
   private offlineError: string | null = null;
+
+  private readonly visSetting: VisualizerChoice;
+  private autoVis: boolean;
+  private readonly director = new VisualDirector();
+  private lastVisAt = 0;
 
   private libAlbums: AlbumRef[] | null = null;
   private libPlaylists: PlaylistRef[] | null = null;
@@ -239,6 +263,8 @@ export class Tui {
   private syncChild: ChildProcess | null = null;
   private lastLockAt = 0;
   private syncStartedAt = 0;
+  /** Downloads that exist only in the player and are waiting for Chrome. */
+  private toChromePending = 0;
   private readonly syncOption: boolean | undefined;
 
   private prevLines: string[] | null = null;
@@ -283,8 +309,8 @@ export class Tui {
       this.scene.clearPointer();
       return;
     }
-    const top = 4;
-    const bh = this.h - 5;
+    const top = BODY_TOP;
+    const bh = this.h - BODY_TOP - 1;
     if (this.w < 44 || this.h < 11 || bh <= 2) {
       this.scene.clearPointer();
       return;
@@ -312,8 +338,8 @@ export class Tui {
 
   /** Queue pane geometry, or null when the pane is hidden. */
   private queuePane(): { x: number; w: number; top: number; h: number } | null {
-    const top = 4;
-    const h = this.h - 5;
+    const top = BODY_TOP;
+    const h = this.h - BODY_TOP - 1;
     if (!this.showQueue || !this.items.length || this.w < 72 || h <= 2) return null;
     const w = Math.max(26, Math.min(38, Math.round(this.w * 0.32)));
     return { x: this.w - w, w, top, h };
@@ -330,6 +356,12 @@ export class Tui {
     this.showQueue = opts.showQueue ?? true;
     this.offline = Boolean(opts.offline);
     this.syncOption = opts.sync;
+    this.visSetting = opts.visualizer ?? 'auto';
+    this.autoVis = this.visSetting === 'auto';
+    if (this.visSetting !== 'auto') {
+      this.scene.setMode(this.visSetting, { morph: false });
+    }
+    this.director.reset(artPrior(null), Date.now() / 1000);
   }
 
   async run(): Promise<void> {
@@ -353,6 +385,7 @@ export class Tui {
     process.on('exit', this.restore);
     this.measure();
     this.running = true;
+    this.toChromePending = readSyncState()?.playerOnly ?? 0;
     this.loop();
     const syncing = this.startSyncIfNeeded();
     if (this.offline && !syncing) this.loadOffline();
@@ -439,6 +472,7 @@ export class Tui {
       this.probe?.left ?? null,
       this.probe?.right ?? null,
     );
+    this.feedVisualizer(dt, now);
     this.draw();
   }
 
@@ -469,6 +503,7 @@ export class Tui {
         if (this.lastTitle !== null) this.scene.reset();
         this.lastTitle = p.title;
         this.seekAnchor = null;
+        this.startVisTrack();
       }
       if (
         p.hasVideo &&
@@ -522,16 +557,14 @@ export class Tui {
     if (!url) {
       if (this.artUrl !== null || !this.artGrid) {
         this.artUrl = null;
-        this.artGrid = fallbackArt();
-        this.scene.setGrid(this.artGrid);
+        this.useArtGrid(fallbackArt());
       }
       return;
     }
     if (this.artFailed.has(url)) {
       if (this.artUrl !== null || !this.artGrid) {
         this.artUrl = null;
-        this.artGrid = fallbackArt();
-        this.scene.setGrid(this.artGrid);
+        this.useArtGrid(fallbackArt());
       }
       return;
     }
@@ -540,8 +573,7 @@ export class Tui {
     if (cached) {
       this.artPending = null;
       this.artUrl = url;
-      this.artGrid = cached;
-      this.scene.setGrid(cached);
+      this.useArtGrid(cached);
       return;
     }
 
@@ -552,8 +584,7 @@ export class Tui {
         if (!pixels) {
           this.artFailed.add(url);
           this.artUrl = null;
-          this.artGrid = fallbackArt();
-          this.scene.setGrid(this.artGrid);
+          this.useArtGrid(fallbackArt());
           return;
         }
         const grid = gridFromPixels(pixels);
@@ -563,18 +594,68 @@ export class Tui {
           if (oldest !== undefined) this.artCache.delete(oldest);
         }
         this.artUrl = url;
-        this.artGrid = grid;
-        this.scene.setGrid(grid);
+        this.useArtGrid(grid);
       } catch {
         if (seq !== this.artSeq) return;
         this.artFailed.add(url);
         this.artUrl = null;
-        this.artGrid = fallbackArt();
-        this.scene.setGrid(this.artGrid);
+        this.useArtGrid(fallbackArt());
       } finally {
         if (seq === this.artSeq) this.artPending = null;
       }
     })();
+  }
+
+  /** Swap in cover art and keep the cold-start visualizer guess current. */
+  private useArtGrid(grid: ArtGrid) {
+    this.artGrid = grid;
+    this.scene.setGrid(grid);
+    if (this.autoVis && !this.director.decided) {
+      const cold = artPrior(grid);
+      this.director.updateCold(cold);
+      this.scene.setMode(cold, { morph: true, duration: 1 });
+    }
+  }
+
+  /** A new track: start from the cover, then let the sections take over. */
+  private startVisTrack() {
+    const cold = artPrior(this.artGrid);
+    this.director.reset(cold, Date.now() / 1000);
+    this.lastVisAt = 0;
+    if (this.autoVis) this.scene.setMode(cold, { morph: true, duration: 1.2 });
+  }
+
+  private feedVisualizer(dt: number, now: number) {
+    const p = this.probe;
+    if (!p?.playing || !p.freq) return;
+    this.director.observe(this.scene.bands, dt);
+    if (!this.autoVis) return;
+    if (now - this.lastVisAt < 400) return;
+    this.lastVisAt = now;
+    const decision = this.director.decide(now / 1000, {
+      position: this.elapsed,
+      duration: this.duration,
+    });
+    if (!decision) return;
+    const before = this.scene.modeId;
+    this.scene.setMode(decision.mode, {
+      morph: true,
+      duration: decision.duration,
+      onBeat: decision.onBeat,
+    });
+    if (decision.mode !== before) {
+      this.setStatus(`auto: ${this.scene.modeName}`, 'ok');
+    }
+  }
+
+  private toggleAutoVisualizer() {
+    this.autoVis = !this.autoVis;
+    if (this.autoVis) {
+      this.director.resume(this.scene.modeId, Date.now() / 1000);
+      this.setStatus(`auto: ${this.scene.modeName}`, 'ok');
+    } else {
+      this.setStatus(`visualizer: ${this.scene.modeName} (manual)`, 'ok');
+    }
   }
 
   private get stalled(): boolean {
@@ -606,12 +687,12 @@ export class Tui {
     this.statusUntil = Date.now() + 3000;
   }
 
-  private async action(label: string, fn: () => Promise<unknown>) {
+  private async action(label: string | (() => string), fn: () => Promise<unknown>) {
     if (this.busy) return;
     this.busy = true;
     try {
       await fn();
-      this.setStatus(label, 'ok');
+      this.setStatus(typeof label === 'function' ? label() : label, 'ok');
       this.probe = await probePlayer(this.client.tab).catch(() => this.probe);
       this.lastQueueAt = 0;
     } catch (e) {
@@ -630,13 +711,18 @@ export class Tui {
     return true;
   }
 
-  private startSync(force: boolean): void {
+  private startSync(force: boolean, extraArgs: string[] = []): void {
     this.syncing = true;
     this.syncBlocking = false;
     this.lastLockAt = 0;
     this.syncStartedAt = Date.now();
+    const push = extraArgs.includes('--to-chrome');
     this.setStatus(
-      force ? 'syncing downloads…' : 'checking Chrome for new downloads…',
+      push
+        ? 'copying to Chrome…'
+        : force
+          ? 'syncing downloads…'
+          : 'checking Chrome for new downloads…',
       'info',
     );
 
@@ -645,7 +731,8 @@ export class Tui {
     const entry = process.argv[1];
     const command = entry ? process.execPath : 'ytm';
     const args = entry ? [...process.execArgv, entry, 'sync'] : ['sync'];
-    if (!force) args.push('--auto');
+    if (extraArgs.length) args.push(...extraArgs);
+    else if (!force) args.push('--auto');
 
     try {
       const child = spawn(command, args, {
@@ -677,12 +764,16 @@ export class Tui {
     const state = readSyncState();
     const fresh = state != null && Date.parse(state.at) >= this.syncStartedAt - 5000;
     const failed = spawnFailed || state?.ok === false || (!ok && !fresh);
+    const pending = state?.playerOnly ?? 0;
+    const failedCount = state?.failed ?? 0;
+    this.toChromePending = pending;
 
     // The sync may have stopped and started the player; reconnect to the new
     // browser and reload the download index.
     (this.client.tab as { reset?: () => void }).reset?.();
     this.offlineReport = null;
     this.offlineTracks = null;
+    this.offlineAlbums = null;
     this.lastQueueAt = 0;
     this.error = null;
 
@@ -691,7 +782,24 @@ export class Tui {
       return;
     }
 
-    if (state?.upToDate) {
+    if (pending) {
+      this.setStatus(
+        `${pending} download${pending === 1 ? '' : 's'} waiting for Chrome` +
+          (failedCount ? ` · ${failedCount} failed` : '') +
+          (state?.chromeRunning
+            ? ' — quit Chrome, then run ytm sync --to-chrome'
+            : ' — run ytm sync to copy them to Chrome'),
+        'info',
+      );
+    } else if (state?.pushedTracks || state?.pushedAlbums) {
+      this.setStatus(
+        `copied ${state.pushedTracks ?? 0} track${(state.pushedTracks ?? 0) === 1 ? '' : 's'} / ${
+          state.pushedAlbums ?? 0
+        } album${(state.pushedAlbums ?? 0) === 1 ? '' : 's'} to Chrome` +
+          (failedCount ? ` · ${failedCount} failed` : ''),
+        'ok',
+      );
+    } else if (state?.upToDate) {
       this.setStatus('downloads are up to date', 'ok');
     } else if (state?.tracks != null) {
       this.setStatus(
@@ -713,6 +821,122 @@ export class Tui {
     return Boolean(videoId && this.offlineTracks?.has(videoId));
   }
 
+  /** Does a search row's song/album/playlist already live in the player? */
+  private isDownloadedResult(result: SearchResult): boolean {
+    if (result.kind === 'song' && result.videoId) return this.downloaded(result.videoId);
+    if (result.playlistId && this.offlineAlbums?.has(result.playlistId)) return true;
+    return result.downloaded;
+  }
+
+  private targetDownloaded(target: DownloadTarget, result: SearchResult): boolean {
+    if (target.kind === 'song') return this.downloaded(target.videoId);
+    return Boolean(
+      result.downloaded ||
+        (target.playlistId && this.offlineAlbums?.has(target.playlistId)),
+    );
+  }
+
+  /** Record a successful download so search badges and offline mode see it now. */
+  private markDownloaded(
+    result: SearchResult,
+    target: DownloadTarget,
+    outcome: { playlistId?: string; videoId?: string },
+  ) {
+    const report = (this.offlineReport ??= {
+      albums: [],
+      tracks: [],
+      counts: { albums: 0, tracks: 0 },
+      named: false,
+      source: 'player',
+      databases: [],
+    });
+    this.offlineError = null;
+
+    if (target.kind === 'song') {
+      const videoId = outcome.videoId ?? target.videoId;
+      this.offlineTracks ??= new Set();
+      this.offlineTracks.add(videoId);
+      if (!report.tracks.some((item) => item.id === videoId)) {
+        report.tracks.push({ id: videoId, title: target.title, artist: target.artist });
+        report.counts.tracks += 1;
+      }
+      // A search result may be a different release than the one the app
+      // downloads. Only badge the exact row; the downloaded version shows up
+      // as its own local row after the search refreshes.
+      if (videoId === target.videoId) result.downloaded = true;
+      return;
+    }
+
+    const playlistId = outcome.playlistId ?? target.playlistId;
+    if (playlistId) {
+      this.offlineAlbums ??= new Set();
+      this.offlineAlbums.add(playlistId);
+      if (!report.albums.some((item) => item.id === playlistId)) {
+        report.albums.push({ id: playlistId, title: target.title, artist: target.artist });
+        report.counts.albums += 1;
+      }
+      result.playlistId ??= playlistId;
+    }
+    result.downloaded = true;
+  }
+
+  /** `D` on the highlighted search row (or track inside a detail panel). */
+  private downloadSelected() {
+    const result = this.search.results[this.search.selected];
+    if (!result) return;
+    const track = this.selectedTrack();
+    const target = targetFromSearch(result, track);
+    if (!target) {
+      this.setStatus('that row has nothing to download', 'alert');
+      return;
+    }
+    if (this.targetDownloaded(target, result)) {
+      this.setStatus(`already downloaded: ${describeTarget(target)}`, 'ok');
+      return;
+    }
+    if (this.offline) {
+      this.setStatus('offline mode only shows downloads; press o to go online', 'alert');
+      return;
+    }
+
+    const chromeOpen = chromeProfileInUse();
+    let final = `saved ${describeTarget(target)}`;
+    void this.action(
+      () => final,
+      async () => {
+        const outcome = await downloadTarget(this.client, target, {
+          onProgress: (state) =>
+            this.setStatus(`${describeTarget(target)}: ${state}`, 'info'),
+        });
+        if (!outcome.ok) throw new Error(outcome.message);
+        this.markDownloaded(result, target, outcome);
+        const differentVersion =
+          target.kind === 'song' &&
+          Boolean(outcome.videoId) &&
+          outcome.videoId !== target.videoId;
+        const base = differentVersion
+          ? 'saved a matching version'
+          : `saved ${describeTarget(target)}`;
+        if (chromeOpen) {
+          this.toChromePending += 1;
+          final = `${base} · Chrome is open — will copy when it quits`;
+        } else if (this.syncing) {
+          final = `${base} · will copy to Chrome after the current sync`;
+        } else {
+          final = `${base} · copying to Chrome in the background`;
+          const key =
+            target.kind === 'song'
+              ? `song:${outcome.videoId ?? target.videoId}`
+              : outcome.playlistId
+                ? `album:${outcome.playlistId}`
+                : targetKey(target);
+          this.startSync(false, ['--to-chrome', '--only', key]);
+        }
+        this.refreshSearch();
+      },
+    );
+  }
+
   /** Read the player's download store once; search and the gate share it. */
   private loadOfflineData(): Promise<boolean> {
     if (this.offlineReport) return Promise.resolve(true);
@@ -720,6 +944,7 @@ export class Tui {
     this.offlinePromise = loadOfflineLibrary(this.client, { names: true })
       .then(({ index, report }) => {
         this.offlineTracks = index.tracks;
+        this.offlineAlbums = index.albums;
         this.offlineReport = report;
         this.offlineError = null;
         return true;
@@ -964,6 +1189,7 @@ export class Tui {
     if (!ch || ch < ' ' || ch === '\x7f' || [...ch].length !== 1) return;
     if (this.search.focus === 'results') {
       if (ch === 'q' || ch === 'Q') this.queueSelected();
+      else if (ch === 'd' || ch === 'D') this.downloadSelected();
       return;
     }
     this.search.query += ch;
@@ -1106,6 +1332,9 @@ export class Tui {
     if (seq !== this.search.seq) return;
 
     const results = mergeAndRank([...catalog, ...local], query);
+    for (const result of results) {
+      if (this.isDownloadedResult(result)) result.downloaded = true;
+    }
     const sameQuery = this.search.ranQuery === query;
     this.search.results = results;
     this.search.ranQuery = query;
@@ -1318,10 +1547,14 @@ export class Tui {
         this.toggleOffline();
         break;
       case 'v':
+        this.autoVis = false;
         this.setStatus(
-          `visualizer: ${this.scene.cycleMode(key.shift ? -1 : 1)}`,
+          `visualizer: ${this.scene.cycleMode(key.shift ? -1 : 1)} (manual)`,
           'ok',
         );
+        break;
+      case 'a':
+        this.toggleAutoVisualizer();
         break;
       default:
         break;
@@ -1432,18 +1665,19 @@ export class Tui {
 
     const parts = (p?.byline ?? '').split(' • ');
     const meta = [parts[0], parts[1]].filter(Boolean).join(' · ');
-    const badges: string[] = [];
+    const badges: string[] = [`${this.autoVis ? 'AUTO' : 'VIS'} ${this.scene.modeId}`];
     if (this.syncing) badges.push(this.syncBlocking ? 'SYNCING' : 'CHECKING');
     if (p?.shuffle && !/off/i.test(p.shuffle) && p.shuffle !== 'Shuffle') badges.push('SHUF');
     if (p?.repeat && /all|one/i.test(p.repeat)) badges.push(p.repeat.includes('one') ? 'REP1' : 'REP ALL');
     if (p?.muted) badges.push('MUTED');
+    if (this.toChromePending > 0) badges.push(`↑ ${this.toChromePending} TO CHROME`);
     if (p && this.tapOff && p.hasVideo && p.playing) badges.push('NO AUDIO TAP');
     const badgeText = badges.join('  ');
-    this.canvas.text(3, 1, truncate(meta, Math.max(8, w - badgeText.length - 8)), fg(THEME.muted));
-    if (badgeText) this.canvas.text(w - badgeText.length - 1, 1, badgeText, fg(THEME.amberDim));
+    this.canvas.text(3, 2, truncate(meta, Math.max(8, w - badgeText.length - 8)), fg(THEME.muted));
+    if (badgeText) this.canvas.text(w - badgeText.length - 1, 2, badgeText, fg(THEME.amberDim));
 
-    this.drawProgress(2);
-    this.drawBanner(3);
+    this.drawProgress(3);
+    this.drawBanner(4);
   }
 
   private drawProgress(row: number) {
@@ -1487,8 +1721,8 @@ export class Tui {
   }
 
   private drawBody() {
-    const top = 4;
-    const bh = this.h - 5;
+    const top = BODY_TOP;
+    const bh = this.h - BODY_TOP - 1;
     const w = this.w;
     if (bh <= 2) return;
 
@@ -1530,7 +1764,7 @@ export class Tui {
     if (flags) rows.push({ text: flags, tone: 'meta' });
     data.tracks.forEach((track, i) => {
       rows.push({
-        text: `${i + 1}. ${track.title}`,
+        text: `${this.downloaded(track.videoId) ? '💾 ' : ''}${i + 1}. ${track.title}`,
         duration: track.duration,
         tone: 'track',
         trackIndex: i,
@@ -1577,10 +1811,10 @@ export class Tui {
     const choose =
       s.focus === 'results'
         ? s.track !== null
-          ? '↑↓ tracks · ← close · enter play · q queue · esc close'
+          ? '↑↓ tracks · ← close · enter play · q queue · D download · esc close'
           : s.expanded
-            ? '↑↓ choose · ← close · enter play · q queue · esc close'
-            : '↑↓ choose · → details · enter play · q queue · esc close'
+            ? '↑↓ choose · ← close · enter play · q queue · D download · esc close'
+            : '↑↓ choose · → details · enter play · q queue · D download · esc close'
         : '↓ choose · enter play · esc close';
     const hint = s.error
       ? `! ${s.error}`
@@ -1612,7 +1846,7 @@ export class Tui {
         this.canvas.text(
           x + 1,
           y + 3,
-          truncate('enter plays right away — ↓ then → for details, q to queue only.', w - 2),
+          truncate('enter plays right away — ↓ then → for details, q to queue only, D to download.', w - 2),
           fg(THEME.faint, { bg: base, dim: true }),
         );
       }

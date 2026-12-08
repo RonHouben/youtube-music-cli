@@ -10,6 +10,7 @@ import {
   libraryPlaylists,
   playlistTracks,
   searchAlbums,
+  searchPlaylists,
   searchSongs,
   type AlbumRef,
   type SongRef,
@@ -35,10 +36,14 @@ import {
   watchPedal,
   type PedalAction,
 } from './hid.js';
+import { loopBetween, loopPhase, markLoop, NO_LOOP, type LoopState } from './loop.js';
+import { runCalibration, saveCalibration, suggestedMap, summarise } from './pedal-guide.js';
 import { parseSeek } from './time.js';
 import { listOffline, loadOfflineIndex, normTitle, reportJson, type OfflineIndex } from './offline.js';
-import { syncChromeDownloads } from './sync.js';
+import { chromeProfileInUse, diffDownloads, syncChromeDownloads } from './sync.js';
+import { downloadTarget } from './download.js';
 import { runTui } from './tui/app.js';
+import { parseVisualizerChoice, VISUALIZER_CHOICES } from './tui/mood.js';
 
 function backendFromArgv(): Backend {
   const argv = process.argv.slice(2);
@@ -210,16 +215,22 @@ program
   .description('full-screen player with braille artwork and a live audio visualizer')
   .option('--fps <n>', 'frames per second', '30')
   .option('--no-queue', 'hide the queue pane')
+  .option('--vis <mode>', `visualizer: auto or ${VISUALIZER_CHOICES.filter((id) => id !== 'auto').join(', ')}`, 'auto')
   .option('--sync', "force a Chrome download import in the background")
   .option('--no-sync', "don't check for or import Chrome downloads")
-  .action(async (opts: { fps: string; queue: boolean; sync?: boolean }) => {
+  .action(async (opts: { fps: string; queue: boolean; sync?: boolean; vis: string }) => {
     try {
       const fps = Number(opts.fps);
+      const visualizer = parseVisualizerChoice(opts.vis);
+      if (!visualizer) {
+        throw new Error(`unknown visualizer "${opts.vis}" — use ${VISUALIZER_CHOICES.join(', ')}`);
+      }
       await runTui(client, {
         fps: Number.isFinite(fps) ? fps : 30,
         showQueue: opts.queue,
         offline: offlineMode(),
         sync: opts.sync,
+        visualizer,
       });
     } catch (e) {
       fail(e);
@@ -386,6 +397,36 @@ program
   });
 
 program
+  .command('loop [action] [start] [end]')
+  .description('A–B section loop: status (default), mark, set <start> <end>, clear')
+  .action(async (action = 'status', start?: string, end?: string) => {
+    try {
+      let state: LoopState & { t?: number | null };
+      if (action === 'status') state = await client.loop();
+      else if (action === 'clear' || action === 'off') state = await client.loop(NO_LOOP);
+      else if (action === 'mark') {
+        const cur = await client.loop();
+        if (cur.t == null) throw new Error('Nothing playing to loop');
+        const res = markLoop(cur, cur.t, cur.currentVideoId);
+        state = await client.loop(res.state);
+        if (res.seekTo != null) await client.seek(res.seekTo);
+      } else if (action === 'set') {
+        if (!start || !end) throw new Error('Usage: ytm loop set <start> <end>  (e.g. 1:00 1:30)');
+        const np = await client.nowPlaying();
+        const cur = await client.loop();
+        const a = parseSeek(start, np.elapsed ?? 0, np.duration ?? null);
+        const b = parseSeek(end, np.elapsed ?? 0, np.duration ?? null);
+        state = await client.loop(loopBetween(a, b, cur.currentVideoId));
+        await client.seek(state.a!);
+      } else throw new Error(`Unknown loop action "${action}" (use status, mark, set, clear)`);
+      const phase = loopPhase(state);
+      out({ phase, start: state.a, end: state.b, videoId: state.videoId }, `🔁 ${loopText(state)}`);
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+program
   .command('seek <position>')
   .description('jump to a position: seconds, m:ss, h:mm:ss, +15, -15 or 50%')
   .action(async (position: string) => {
@@ -418,7 +459,13 @@ function stepRate(current: number, dir: 1 | -1): number {
 }
 
 // ---------------------------------------------------------------- pedal
-async function runPedalAction(action: PedalAction) {
+const loopText = (l: LoopState) => {
+  if (l.a == null) return 'loop off';
+  return l.b == null ? `loop start ${clock(l.a)} (tap again for the end)` : `loop ${clock(l.a)} → ${clock(l.b)}`;
+};
+
+/** Run one pedal action; returns a short note for the log, if any. */
+async function runPedalAction(action: PedalAction): Promise<string | void> {
   switch (action) {
     case 'toggle': await client.toggle(); break;
     case 'play': await client.play(); break;
@@ -439,27 +486,50 @@ async function runPedalAction(action: PedalAction) {
       await client.seek(np.duration ? Math.min(raw, np.duration - 1) : raw);
       break;
     }
-    case 'restart':
-      await client.seek(0);
-      break;
+    case 'restart': {
+      // With a loop set, "the start" is the start of the loop.
+      const l = await client.loop();
+      const target = l.a != null && l.b != null ? l.a : 0;
+      await client.seek(target);
+      return target ? `to loop start ${clock(target)}` : undefined;
+    }
     case 'speed_down':
-    case 'speed_up':
-      await client.setPlaybackRate(stepRate((await client.playbackRate()) ?? 1, action === 'speed_down' ? 1 : -1));
-      break;
+    case 'speed_up': {
+      const rate = stepRate((await client.playbackRate()) ?? 1, action === 'speed_down' ? 1 : -1);
+      await client.setPlaybackRate(rate);
+      return `${Math.round(rate * 100)}%`;
+    }
     case 'speed_reset':
       await client.setPlaybackRate(1);
-      break;
+      return '100%';
     case 'play_normal':
       // Holding Play/Pause on the pedal clears speed and loop settings.
       await client.setPlaybackRate(1);
+      await client.loop(NO_LOOP);
       await client.play();
-      break;
+      return 'speed 100%, loop off';
     case 'repeat_one':
       await client.repeat('one');
       break;
     case 'repeat_off':
       await client.repeat('off');
       break;
+    case 'repeat_toggle': {
+      const on = (await client.repeatMode()) === 'one';
+      await client.repeat(on ? 'off' : 'one');
+      return on ? 'repeat off' : 'repeat track';
+    }
+    case 'loop': {
+      const cur = await client.loop();
+      if (cur.t == null) throw new Error('nothing playing to loop');
+      const res = markLoop(cur, cur.t, cur.currentVideoId);
+      await client.loop(res.state);
+      if (res.seekTo != null) await client.seek(res.seekTo);
+      return res.did === 'ignored' ? 'too short — tap again further on' : loopText(res.state);
+    }
+    case 'loop_clear':
+      await client.loop(NO_LOOP);
+      return 'loop off';
   }
 }
 
@@ -470,6 +540,7 @@ program
   .option('--preset <name>', 'pedal chord set: ctrl (default) or shift', 'ctrl')
   .option('--map <pairs>', 'chord=action pairs, comma separated')
   .option('--learn', 'print each pedal chord instead of acting on it')
+  .option('--calibrate', 'guided capture: shows the pedal and which switch to tap or hold')
   .option('--no-remap', 'leave the pedal chords visible to other apps')
   .action(
     async (opts: {
@@ -477,8 +548,32 @@ program
       preset: string;
       map?: string;
       learn?: boolean;
+      calibrate?: boolean;
       remap: boolean;
     }) => {
+      if (opts.calibrate) {
+        const helper = findHelper();
+        if (!helper) {
+          return fail(new Error('hid-listen helper is not built; run "npm run build:native"'));
+        }
+        const results = await runCalibration({ helper, device: opts.device });
+        if (!results) return log('calibration cancelled; nothing saved');
+        const path = saveCalibration(results, opts.device);
+        const rows = results.map((r) => {
+          const s = summarise(r);
+          const what = r.skipped ? 'skipped' : s.chords.join('  ') || 'nothing received';
+          const extra = s.repeats ? ` (${s.repeats} repeats, down ${s.downMs} ms)` : '';
+          return `${r.title.padEnd(38)} ${what}${extra}`;
+        });
+        const map = suggestedMap(results);
+        out({ path, summary: results.map(summarise), suggestedMap: map }, [
+          ...rows,
+          '',
+          `saved: ${path}`,
+          map ? `try:   ytm listen --map "${map}"` : '',
+        ].join('\n'));
+        return;
+      }
       let map: Record<string, PedalAction>;
       try {
         const base = opts.preset === 'shift' ? DEFAULT_MAP_SHIFT : DEFAULT_MAP;
@@ -543,9 +638,9 @@ program
           }
           chain = chain.then(async () => {
             try {
-              await runPedalAction(action);
-              if (!isText()) console.log(JSON.stringify({ chord: event.chord, action }));
-              else log(`${event.chord} → ${action}`);
+              const note = await runPedalAction(action);
+              if (!isText()) console.log(JSON.stringify({ chord: event.chord, action, note: note ?? null }));
+              else log(`${event.chord} → ${action}${note ? `  (${note})` : ''}`);
             } catch (e) {
               console.error(`error: ${e instanceof Error ? e.message : String(e)}`);
             }
@@ -572,7 +667,7 @@ program
       log(`listening for "${opts.device}" — Ctrl+C to stop`);
       log(`  map: ${chords}`);
       log(
-        `  remap: ${opts.remap ? 'chords shared with other apps are sent to F13-F24' : 'off'}`,
+        `  remap: ${opts.remap ? 'pedal keys are silenced for other apps' : 'off'}`,
       );
         log('  allow Input Monitoring for your terminal in System Settings > Privacy & Security');
     },
@@ -823,6 +918,102 @@ download
     }
   });
 
+download
+  .command('song <query>')
+  .description('download one song into the player profile')
+  .action(async (query: string) => {
+    try {
+      const songs = await searchSongs(query, 5);
+      if (!songs.length) throw new Error(`No songs found for "${query}"`);
+      const pick = songs[0];
+      const res = await downloadTarget(
+        client,
+        {
+          kind: 'song',
+          videoId: pick.videoId,
+          title: pick.title,
+          artist: pick.artist,
+        },
+        { onProgress: (state) => log(state) },
+      );
+      if (!res.ok) throw new Error(res.message);
+      const matched = res.videoId && res.videoId !== pick.videoId ? ` (matched version ${res.videoId})` : '';
+      out(
+        {
+          downloaded: pick,
+          action: res.action,
+          videoId: res.videoId ?? pick.videoId,
+          playlistId: res.playlistId ?? null,
+        },
+        `${res.action === 'already_downloaded' ? 'already downloaded' : 'downloaded'} ${
+          pick.title
+        } — ${pick.artist}${matched}`,
+      );
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+download
+  .command('album <query>')
+  .description('download an album into the player profile')
+  .action(async (query: string) => {
+    try {
+      const albums = await searchAlbums(query, 5);
+      if (!albums.length) throw new Error(`No albums found for "${query}"`);
+      const pick = albums[0];
+      const res = await downloadTarget(
+        client,
+        {
+          kind: 'album',
+          browseId: pick.browseId,
+          title: pick.title,
+          artist: pick.artist,
+        },
+        { onProgress: (state) => log(state) },
+      );
+      if (!res.ok) throw new Error(res.message);
+      out(
+        { downloaded: pick, action: res.action, playlistId: res.playlistId ?? null },
+        `${res.action === 'already_downloaded' ? 'already downloaded' : 'downloaded'} ${
+          pick.title
+        } — ${pick.artist}`,
+      );
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+download
+  .command('playlist <query>')
+  .description('download a playlist into the player profile')
+  .action(async (query: string) => {
+    try {
+      const playlists = await searchPlaylists(query, 5);
+      if (!playlists.length) throw new Error(`No playlists found for "${query}"`);
+      const pick = playlists[0];
+      const res = await downloadTarget(
+        client,
+        {
+          kind: 'playlist',
+          playlistId: pick.playlistId,
+          title: pick.title,
+          artist: pick.subtitle,
+        },
+        { onProgress: (state) => log(state) },
+      );
+      if (!res.ok) throw new Error(res.message);
+      out(
+        { downloaded: pick, action: res.action, playlistId: res.playlistId ?? null },
+        `${res.action === 'already_downloaded' ? 'already downloaded' : 'downloaded'} ${
+          pick.title
+        }`,
+      );
+    } catch (e) {
+      fail(e);
+    }
+  });
+
 program
   .command('downloads')
   .description('list albums and tracks downloaded for offline use (this device/profile) as JSON')
@@ -865,21 +1056,93 @@ program
 
 program
   .command('sync')
-  .description("copy YouTube Music downloads from your Chrome profile into the player")
-  .option('--auto', 'only sync when Chrome has downloads the player does not')
-  .action(async (opts: { auto?: boolean }) => {
-    try {
-      const res = await syncChromeDownloads({ check: opts.auto });
-      out(
-        res,
-        res.upToDate
-          ? 'downloads are already up to date'
-          : `synced ${res.tracks} downloaded track${res.tracks === 1 ? '' : 's'} and ${res.albums} album${res.albums === 1 ? '' : 's'} from Chrome`,
-      );
-    } catch (e) {
-      fail(e);
-    }
-  });
+  .description('keep the player and Chrome download stores in step')
+  .option('--auto', 'import only; never push (the TUI startup check)')
+  .option('--to-chrome', 'push player-only downloads into Chrome (Chrome must be quit)')
+  .option('--pull-only', "only import Chrome's downloads; never push")
+  .option('--force', 'allow an import that drops player-only downloads')
+  .option('--status', 'show both stores and what each is missing, without changing them')
+  .option('--only <key>', 'push one target key, such as song:<id> or album:<id>')
+  .option('--limit <n>', 'push at most N items', '0')
+  .action(
+    async (opts: {
+      auto?: boolean;
+      toChrome?: boolean;
+      pullOnly?: boolean;
+      force?: boolean;
+      status?: boolean;
+      only?: string;
+      limit: string;
+    }) => {
+      try {
+        if (opts.status) {
+          const diff = await diffDownloads();
+          const chromeRunning = chromeProfileInUse();
+          const lines = [
+            `player: ${diff.player.tracks.length} tracks / ${diff.player.albums.length} albums`,
+            `chrome: ${diff.chrome.tracks.length} tracks / ${diff.chrome.albums.length} albums`,
+            `only in player: ${diff.playerOnly.tracks.length} tracks / ${diff.playerOnly.albums.length} albums`,
+            `only in Chrome: ${diff.chromeOnly.tracks.length} tracks / ${diff.chromeOnly.albums.length} albums`,
+            `Chrome ${chromeRunning ? 'is running' : 'is quit'}`,
+          ];
+          out({ ...diff, chromeRunning }, lines.join('\n'));
+          return;
+        }
+
+        const res = await syncChromeDownloads({
+          check: opts.auto,
+          toChrome: opts.toChrome,
+          pullOnly: opts.pullOnly,
+          force: opts.force,
+          only: opts.only,
+          limit: Number(opts.limit) || 0,
+          onPushProgress: (() => {
+            let last = -1;
+            return (done: number, total: number, item: string) => {
+              if (done === last) return;
+              last = done;
+              log(`copying ${done + 1}/${total}: ${item}`);
+            };
+          })(),
+        });
+        const lines: string[] = [];
+        if (res.pulled) {
+          lines.push(
+            `synced ${res.tracks} downloaded track${res.tracks === 1 ? '' : 's'} and ${
+              res.albums
+            } album${res.albums === 1 ? '' : 's'} from Chrome`,
+          );
+        }
+        if (res.pushed && (res.pushed.tracks || res.pushed.albums)) {
+          lines.push(
+            `copied ${res.pushed.tracks} track${res.pushed.tracks === 1 ? '' : 's'} and ${
+              res.pushed.albums
+            } album${res.pushed.albums === 1 ? '' : 's'} to Chrome`,
+          );
+        }
+        if (res.pending) {
+          lines.push(
+            `${res.pending} download${res.pending === 1 ? '' : 's'} still only in the player` +
+              (res.chromeRunning
+                ? ' — quit Chrome and run ytm sync --to-chrome'
+                : ' — rerun ytm sync --to-chrome'),
+          );
+        }
+        if (res.failed) {
+          lines.push(`${res.failed} download${res.failed === 1 ? '' : 's'} could not be copied`);
+        }
+        if (res.chromeOnly) {
+          lines.push(
+            `${res.chromeOnly} download${res.chromeOnly === 1 ? '' : 's'} still only in Chrome — run ytm sync`,
+          );
+        }
+        if (!lines.length) lines.push('downloads are already up to date');
+        out(res, lines.join('\n'));
+      } catch (e) {
+        fail(e);
+      }
+    },
+  );
 
 // ---------------------------------------------------------------- browser
 const browser = program.command('browser').description('headless player lifecycle');

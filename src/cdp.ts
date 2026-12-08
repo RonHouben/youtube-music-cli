@@ -1,7 +1,8 @@
-import { spawn } from 'node:child_process';
-import { mkdirSync, openSync, closeSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, openSync, closeSync, existsSync, readlinkSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { JSError, type TabBackend } from './bridge.js';
 import { readChromeCookies } from './chrome-cookies.js';
 
@@ -19,9 +20,9 @@ const MUSIC_URL = 'https://music.youtube.com/';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function getJson(path: string, timeoutMs = 1500): Promise<any | null> {
+async function getJsonAt(port: number, path: string, timeoutMs = 1500): Promise<any | null> {
   try {
-    const res = await fetch(`${BASE}${path}`, {
+    const res = await fetch(`http://127.0.0.1:${port}${path}`, {
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) return null;
@@ -29,6 +30,23 @@ async function getJson(path: string, timeoutMs = 1500): Promise<any | null> {
   } catch {
     return null;
   }
+}
+
+async function getJson(path: string, timeoutMs = 1500): Promise<any | null> {
+  return await getJsonAt(HEADLESS_PORT, path, timeoutMs);
+}
+
+/** Pick a free loopback port before launching a second Chrome. */
+export function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = createServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const address = srv.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      srv.close(() => resolve(port));
+    });
+  });
 }
 
 interface Pending {
@@ -135,6 +153,66 @@ async function browserVersion(): Promise<any | null> {
   return getJson('/json/version');
 }
 
+async function browserVersionAt(port: number): Promise<any | null> {
+  return getJsonAt(port, '/json/version');
+}
+
+/**
+ * True when a Chrome process is using this user-data-dir. Chrome's
+ * SingletonLock points at "<host>-<pid>", but the browser's main process does
+ * not repeat the default profile path on its command line, so the lock is not
+ * enough on its own.
+ */
+export function chromeDirInUse(userDataDir: string): boolean {
+  const lock = join(userDataDir, 'SingletonLock');
+  if (existsSync(lock)) {
+    try {
+      const target = readlinkSync(lock);
+      const pid = Number(/-(\d+)$/.exec(target)?.[1]);
+      if (pid > 0) {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          /* stale lock */
+        }
+      }
+    } catch {
+      /* not a symlink: fall through to the process table */
+    }
+  }
+
+  const normalize = (value: string) => value.replace(/\/+$/, '');
+  const wanted = normalize(userDataDir);
+  let table = '';
+  try {
+    table = spawnSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8' }).stdout ?? '';
+  } catch {
+    return false;
+  }
+  for (const line of table.split('\n')) {
+    if (!line.includes('Google Chrome.app/Contents/MacOS/Google Chrome')) continue;
+    if (line.includes('--type=') || line.includes('--headless')) continue;
+    const match = /--user-data-dir=(?:"([^"]+)"|(\S+))/.exec(line);
+    const dir = match ? (match[1] ?? match[2]) : defaultChromeUserDataDir();
+    if (normalize(dir) === wanted) return true;
+  }
+  return false;
+}
+
+function defaultChromeUserDataDir(): string {
+  return process.platform === 'darwin'
+    ? join(homedir(), 'Library', 'Application Support', 'Google', 'Chrome')
+    : join(homedir(), '.config', 'google-chrome');
+}
+
+/** ytm's own state directory, kept out of the Chrome profile. */
+function ytmStateDir(): string {
+  return process.platform === 'darwin'
+    ? join(homedir(), 'Library', 'Application Support', 'ytm')
+    : join(process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache'), 'ytm');
+}
+
 async function launchBrowser(): Promise<string> {
   const info = await browserVersion();
   if (info) return info.Browser ?? 'Chrome';
@@ -201,7 +279,7 @@ async function pickTarget(): Promise<{ id: string; ws: string; url: string }> {
   return { id: created.id, ws: created.webSocketDebuggerUrl, url: created.url ?? '' };
 }
 
-function buildUserAgent(browser: string) {
+export function buildUserAgent(browser: string) {
   const version = (browser.split('/')[1] ?? '0').trim();
   const major = version.split('.')[0] || '0';
   const platform =
@@ -399,6 +477,203 @@ export class HeadlessTab implements TabBackend {
 
   async close() {
     this.reset();
+  }
+}
+
+/** A TabBackend over one CDP page, used to drive a second Chrome profile. */
+export class CdpTab implements TabBackend {
+  constructor(private readonly cdp: Cdp) {}
+
+  async js<T = unknown>(expression: string): Promise<T> {
+    const value = await this.cdp.evaluate<T>(expression);
+    return (value === undefined ? null : value) as T;
+  }
+
+  async raw(js: string): Promise<string> {
+    return JSON.stringify((await this.cdp.evaluate(js)) ?? null);
+  }
+
+  async close() {
+    this.cdp.close();
+  }
+}
+
+export interface ProfileSession {
+  cdp: Cdp;
+  tab: CdpTab;
+  browser: string;
+  signedIn: boolean;
+  pid: number;
+  close: () => Promise<void>;
+}
+
+/**
+ * Open a hidden Chrome on an existing user-data-dir (the real Chrome profile).
+ * Unlike connectPlayer this never imports cookies: the profile already has its
+ * own session, and copying Chrome's cookies over it would log it out.
+ */
+export async function openProfileSession(
+  userDataDir: string,
+  opts: { timeoutMs?: number; profileDirectory?: string } = {},
+): Promise<ProfileSession> {
+  const timeout = opts.timeoutMs ?? 45000;
+  if (chromeDirInUse(userDataDir)) {
+    throw new Error(`Chrome is running with ${userDataDir} — quit Chrome and retry`);
+  }
+  // A crash can leave the ProcessSingleton files behind; Chrome refuses to
+  // start on them even though the owning process is gone.
+  for (const name of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) {
+    try {
+      rmSync(join(userDataDir, name), { force: true });
+    } catch {
+      /* not there */
+    }
+  }
+  mkdirSync(userDataDir, { recursive: true });
+  const port = await freePort();
+  const logPath = join(ytmStateDir(), 'chrome-push.log');
+  let log: number | null = null;
+  try {
+    mkdirSync(dirname(logPath), { recursive: true });
+    log = openSync(logPath, 'a');
+  } catch {
+    /* running without a log is fine */
+  }
+  const child = spawn(
+    CHROME,
+    [
+      '--headless=new',
+      `--remote-debugging-port=${port}`,
+      `--user-data-dir=${userDataDir}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--no-service-autorun',
+      '--noerrdialogs',
+      '--disable-session-crashed-bubble',
+      '--hide-crash-restore-bubble',
+      '--disable-extensions',
+      '--disable-component-extensions-with-background-pages',
+      '--disable-default-apps',
+      '--disable-sync',
+      ...(opts.profileDirectory ? [`--profile-directory=${opts.profileDirectory}`] : []),
+      '--autoplay-policy=no-user-gesture-required',
+      '--disable-blink-features=AutomationControlled',
+      '--disable-background-timer-throttling',
+      '--disable-backgrounding-occluded-windows',
+      '--disable-renderer-backgrounding',
+      '--disable-features=CalculateNativeWinOcclusion',
+      '--lang=en-US',
+      '--window-size=1280,900',
+    ],
+    { detached: true, stdio: ['ignore', 'ignore', log ?? 'ignore'] },
+  );
+  child.unref();
+  if (log != null) closeSync(log);
+
+  const fail = (message: string): never => {
+    try {
+      child.kill();
+    } catch {
+      /* already gone */
+    }
+    let tail = '';
+    try {
+      tail = readFileSync(logPath, 'utf8').trim().slice(-400);
+    } catch {
+      /* no log */
+    }
+    throw new Error(`${message}${tail ? `: ${tail}` : ''}`);
+  };
+
+  const deadline = Date.now() + timeout;
+  let version: any = null;
+  while (Date.now() < deadline && !(version = await browserVersionAt(port))) {
+    if (child.exitCode != null) fail(`Chrome exited with code ${child.exitCode}`);
+    await sleep(150);
+  }
+  if (!version) fail('Chrome did not expose its debugging port');
+  const browser = String(version.Browser ?? 'Chrome');
+
+  const created = await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, {
+    method: 'PUT',
+  }).then((r) => (r.ok ? r.json() : null));
+  if (!created?.webSocketDebuggerUrl) fail('Could not open a page in Chrome');
+
+  const cdp = await Cdp.connect(created.webSocketDebuggerUrl);
+  let closed = false;
+  const pid = child.pid ?? 0;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    await cdp.send('Browser.close', {}, 5000).catch(() => undefined);
+    cdp.close();
+    const until = Date.now() + 8000;
+    while (Date.now() < until) {
+      if (!(await browserVersionAt(port))) return;
+      await sleep(200);
+    }
+    // A broken socket must not leave a hidden Chrome holding the profile.
+    if (pid) {
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch {
+        /* already gone */
+      }
+    }
+  };
+
+  try {
+    await cdp.send('Page.enable');
+    await cdp.send('Network.enable');
+    await cdp
+      .send('Network.setUserAgentOverride', buildUserAgent(browser))
+      .catch(() => undefined);
+    await cdp
+      .send('Emulation.setFocusEmulationEnabled', { enabled: true })
+      .catch(() => undefined);
+    await cdp
+      .send('Page.addScriptToEvaluateOnNewDocument', {
+        source:
+          "Object.defineProperty(Navigator.prototype,'webdriver',{get:()=>undefined});",
+      })
+      .catch(() => undefined);
+    await cdp.send('Page.navigate', { url: MUSIC_URL });
+    let ready = await waitFor(cdp, "Boolean(document.querySelector('ytmusic-app'))", 12000);
+    if (!ready) {
+      const href = (await cdp.evaluate<string>('location.href').catch(() => '')) ?? '';
+      if (href.includes('consent.youtube.com')) {
+        // A copied profile (or one without a consent decision) lands here
+        // instead of the player. The marker only affects consent.
+        await cdp
+          .send('Network.setCookie', {
+            name: 'SOCS',
+            value: 'CAI',
+            domain: '.youtube.com',
+            path: '/',
+            secure: true,
+            httpOnly: true,
+          })
+          .catch(() => undefined);
+        await cdp.send('Page.navigate', { url: MUSIC_URL });
+        ready = await waitFor(cdp, "Boolean(document.querySelector('ytmusic-app'))", 30000);
+      }
+    }
+    if (!ready) {
+      const diag = await cdp
+        .evaluate(
+          "({url:location.href,title:document.title,body:(document.body?document.body.innerText:'').slice(0,240)})",
+        )
+        .catch(() => null);
+      fail(
+        'YouTube Music did not load in the Chrome profile' +
+          (diag ? `: ${JSON.stringify(diag)}` : ''),
+      );
+    }
+    const signedIn = Boolean(await cdp.evaluate(SIGNED_IN_JS).catch(() => false));
+    return { cdp, tab: new CdpTab(cdp), browser, signedIn, pid, close };
+  } catch (e) {
+    await close().catch(() => undefined);
+    throw e;
   }
 }
 

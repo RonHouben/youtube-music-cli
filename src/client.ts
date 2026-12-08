@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { loopScript, NO_LOOP, type LoopState } from './loop.js';
 import { promisify } from 'node:util';
 import { HeadlessTab } from './cdp.js';
 import { Tab, type TabBackend } from './bridge.js';
@@ -52,8 +53,11 @@ export class Client {
   private silentDepth = 0;
   private libraryReady = false;
 
-  constructor(readonly backend: Backend = 'headless') {
-    this.tab = backend === 'headless' ? new HeadlessTab() : new Tab();
+  constructor(
+    readonly backend: Backend = 'headless',
+    tab?: TabBackend,
+  ) {
+    this.tab = tab ?? (backend === 'headless' ? new HeadlessTab() : new Tab());
   }
 
   /** Close the player connection so the CLI can exit. */
@@ -608,6 +612,36 @@ end tell`;
     return fallback;
   }
 
+  /**
+   * Read the A–B section loop (and the current position/track), replacing it
+   * first when `next` is given. The loop is enforced inside the page.
+   */
+  async loop(next?: LoopState): Promise<LoopState & { t: number | null; currentVideoId: string | null }> {
+    const res = await this.tab.js<
+      (LoopState & { t: number | null; currentVideoId: string | null }) | null
+    >(loopScript(next));
+    if (!res) throw new Error('No player to loop in');
+    // A loop for another track is stale even if the watcher has not run yet.
+    if (res.videoId && res.currentVideoId && res.videoId !== res.currentVideoId) {
+      return (await this.tab.js<LoopState & { t: number | null; currentVideoId: string | null }>(
+        loopScript(NO_LOOP),
+      ))!;
+    }
+    return res;
+  }
+
+  /** Current repeat mode from the player bar button. */
+  async repeatMode(): Promise<'off' | 'all' | 'one' | null> {
+    const label = await this.tab.js<string | null>(
+      "(()=>{const b=Array.from(document.querySelectorAll('ytmusic-player-bar button'))" +
+        ".find(x=>(x.getAttribute('aria-label')||'').startsWith('Repeat'));" +
+        "return b?b.getAttribute('aria-label'):null;})()",
+    );
+    if (!label) return null;
+    const mode = label.replace(/^Repeat\s*/i, '').toLowerCase();
+    return mode === 'one' || mode === 'all' ? mode : 'off';
+  }
+
   async shuffle(on = true): Promise<boolean> {
     const cur = await this.tab.js<string | null>(
       "(()=>{const b=Array.from(document.querySelectorAll('ytmusic-player-bar button'))" +
@@ -696,11 +730,28 @@ end tell`;
 
   /** Navigate to YouTube Music's search page (SPA navigation, playback continues). */
   async searchPage(query: string, timeoutMs = 20000): Promise<boolean> {
-    return await this.spa(
-      { searchEndpoint: { query } },
-      "document.querySelectorAll('ytmusic-responsive-list-item-renderer,ytmusic-two-row-item-renderer').length>0",
-      timeoutMs,
-    );
+    const ready =
+      `(()=>{
+        const q=${JSON.stringify(query.trim())}.toLowerCase();
+        const input=document.querySelector('ytmusic-search-box input, input#input');
+        const box=input?String(input.value||'').trim().toLowerCase():'';
+        let url='';
+        try {
+          const m=/[?&]q=([^&]*)/.exec(location.href||'');
+          if(m) url=decodeURIComponent(m[1].replace(/\\+/g,' ')).trim().toLowerCase();
+        } catch(e) { /* malformed query */ }
+        if(box!==q && url!==q) return false;
+        const rows=[...document.querySelectorAll('ytmusic-responsive-list-item-renderer,ytmusic-two-row-item-renderer')];
+        return rows.some((r)=>{
+          const text=(r.innerText||'').trim();
+          return text.length>3 && /(song|album|single|ep|playlist|video|artist|views|tracks?)/i.test(text);
+        });
+      })()`;
+    const ok = await this.spa({ searchEndpoint: { query } }, ready, timeoutMs);
+    // The URL/input can update a beat before the result list replaces the
+    // previous query's rows; give the list time to settle.
+    if (ok) await sleep(450);
+    return ok;
   }
 
   async queueSize(): Promise<number> {
@@ -717,8 +768,13 @@ end tell`;
    */
   private async openRowMenu(
     rowSelector: string,
-    match: { title?: string; artist?: string; kind?: 'song' | 'album' | 'playlist' } = {},
-  ): Promise<{ ok: boolean; text?: string }> {
+    match: {
+      title?: string;
+      artist?: string;
+      videoId?: string;
+      kind?: 'song' | 'album' | 'playlist';
+    } = {},
+  ): Promise<{ ok: boolean; text?: string; videoId?: string }> {
     // Dismiss any menu left over from an earlier action, otherwise clicking
     // the row button toggles a stale popup closed.
     await this.tab.js(
@@ -729,21 +785,58 @@ end tell`;
     await sleep(200);
 
     return (
-      (await this.tab.js<{ ok: boolean; text?: string }>(
+      (await this.tab.js<{ ok: boolean; text?: string; videoId?: string }>(
         `(()=>{
           const norm=(s)=>(s||'').toLowerCase().replace(/\\s+/g,' ').trim();
-          const rows=[...document.querySelectorAll(${JSON.stringify(rowSelector)})];
+          const core=(s)=>(s||'')
+            .replace(/\\([^)]*\\)|\\[[^\\]]*\\]/g,' ')
+            .replace(/\\s(?:feat|ft|with)\\b.*$/,'')
+            .replace(/\\s+/g,' ')
+            .trim();
+          let rows=[...document.querySelectorAll(${JSON.stringify(rowSelector)})];
           const title=norm(${JSON.stringify(match.title ?? '')});
+          const titleCore=core(title);
           const artist=norm(${JSON.stringify(match.artist ?? '')});
+          const videoId=${JSON.stringify(match.videoId ?? '')};
           const kind=${JSON.stringify(match.kind ?? '')};
+          const videoLink=(r)=>{
+            const href=[...r.querySelectorAll('a[href]')]
+              .map((a)=>a.getAttribute('href')||'')
+              .find((h)=>/(?:[?&])v=/.test(h));
+            const m=href?/(?:[?&])v=([A-Za-z0-9_-]+)/.exec(href):null;
+            return m?m[1]:null;
+          };
+          const rowName=(r)=>norm(((r.innerText||'').split('\\n')[0]||''));
+          const titleMatch=(name)=>{
+            const rc=core(name);
+            if(!titleCore||!rc) return false;
+            return rc===titleCore||rc.includes(titleCore)||titleCore.includes(rc);
+          };
+          if(videoId){
+            // Prefer the exact video. Otherwise only a playable row with a real
+            // title match may stand in; never a different song, album or playlist.
+            const exact=rows.filter((r)=>videoLink(r)===videoId);
+            if(exact.length) rows=exact;
+            else {
+              rows=rows.filter((r)=>videoLink(r)!==null);
+              if(!titleCore) return {ok:false};
+              rows=rows.filter((r)=>titleMatch(rowName(r)));
+              if(!rows.length) return {ok:false};
+            }
+          }
           const score=(r)=>{
             const lines=(r.innerText||'').split('\\n').map(norm).filter(Boolean);
             const rowTitle=lines[0]||'';
             const meta=lines.slice(1).join(' ');
             let s=0;
-            if(title){
-              if(rowTitle===title) s+=6;
-              else if(rowTitle.includes(title)) s+=3;
+            if(videoId){
+              if(videoLink(r)===videoId) s+=50;
+              else if((r.innerHTML||'').includes(videoId)) s+=10;
+            }
+            const rowCore=core(rowTitle);
+            if(titleCore){
+              if(rowCore===titleCore) s+=8;
+              else if(rowCore.includes(titleCore)||titleCore.includes(rowCore)) s+=4;
               else if(meta.includes(title)) s+=1;
             }
             if(artist&&meta.includes(artist)) s+=2;
@@ -764,7 +857,8 @@ end tell`;
           const btn=row.querySelector('ytmusic-menu-renderer button[aria-label="Action menu"]')||row.querySelector('ytmusic-menu-renderer button');
           if(!btn) return {ok:false};
           btn.click();
-          return {ok:true,text:(row.innerText||'').replace(/\\n/g,' | ').slice(0,110)};
+          const found=videoLink(row);
+          return {ok:true,text:(row.innerText||'').replace(/\\n/g,' | ').slice(0,110),videoId:found||undefined};
         })()`,
       )) ?? { ok: false }
     );
@@ -777,10 +871,15 @@ end tell`;
    */
   async downloadRow(
     rowSelector: string,
-    match: { title?: string; artist?: string } = {},
-  ): Promise<{ ok: boolean; action: 'downloaded' | 'already_downloaded' | 'menu_failed' }> {
+    match: { title?: string; artist?: string; videoId?: string } = {},
+  ): Promise<{
+    ok: boolean;
+    action: 'downloaded' | 'already_downloaded' | 'menu_failed';
+    videoId?: string;
+  }> {
     for (let attempt = 0; attempt < 2; attempt++) {
-      if (!(await this.openRowMenu(rowSelector, match)).ok) continue;
+      const opened = await this.openRowMenu(rowSelector, match);
+      if (!opened.ok) continue;
 
       for (let i = 0; i < 20; i++) {
         await sleep(120);
@@ -792,10 +891,83 @@ end tell`;
             const popup=visible[visible.length-1]||popups[popups.length-1];
             const item=popup.querySelector('ytmusic-menu-service-item-download-renderer');
             if(!item) return {state:'no_item'};
-            const text=(item.innerText||'').trim().toLowerCase();
+            // The renderer can hold a hidden "Delete from downloads" entry and
+            // a visible Download entry; textContent sees the hidden one too.
+            const text=(item.textContent||'').trim().toLowerCase();
             if(!text) return {state:'waiting'};
             if(text.includes('remove')||text.includes('delete')) return {state:'already_downloaded'};
-            const clickable=item.querySelector('tp-yt-paper-item')||item;
+            if(!text.includes('download')) return {state:'no_item'};
+            const clickable=[...item.querySelectorAll('tp-yt-paper-item')]
+              .find((e)=>!e.hasAttribute('hidden')&&e.getBoundingClientRect().width>0)||item;
+            clickable.click();
+            return {state:'downloaded'};
+          })()`,
+        );
+        const state = res?.state;
+        if (state === 'downloaded' || state === 'already_downloaded') {
+          await this.closeMenu();
+          return { ok: true, action: state, videoId: opened.videoId };
+        }
+        if (state === 'no_item') break;
+      }
+      await this.closeMenu();
+    }
+    return { ok: false, action: 'menu_failed' };
+  }
+
+  /**
+   * Download the track in the player bar. Used when an exact video id must be
+   * loaded (the watch page), not a search result that may be a different
+   * release. The menu item reads "Delete from downloads" when it is stored.
+   */
+  async downloadPlayerBarSong(): Promise<{
+    ok: boolean;
+    action: 'downloaded' | 'already_downloaded' | 'menu_failed';
+  }> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const opened = await this.tab.js<boolean>(
+        `(()=>{
+          const a=document.querySelector('ytmusic-app');
+          if(a)a.dispatchEvent(new CustomEvent('yt-close-popup-action',{bubbles:true,composed:true}));
+          const bar=document.querySelector('ytmusic-player-bar');
+          const b=bar&&bar.querySelector('ytmusic-menu-renderer button');
+          if(!b) return false;
+          b.click(); return true;
+        })()`,
+      );
+      if (!opened) {
+        await sleep(300);
+        continue;
+      }
+
+      for (let i = 0; i < 20; i++) {
+        await sleep(120);
+        const res = await this.tab.js<{ state: string }>(
+          `(async()=>{
+            const sleep=(ms)=>new Promise((r)=>setTimeout(r,ms));
+            const read=()=>{
+              const popups=[...document.querySelectorAll('ytmusic-menu-popup-renderer')].filter((p)=>p.getBoundingClientRect().width>0);
+              const popup=popups[popups.length-1];
+              if(!popup) return null;
+              const item=popup.querySelector('ytmusic-menu-service-item-download-renderer');
+              return item?{item,text:(item.textContent||'').trim().toLowerCase()}:null;
+            };
+            let found=read();
+            if(!found) return {state:'waiting'};
+            let text=found.text;
+            if(!text) return {state:'waiting'};
+            if(text.includes('delete')||text.includes('remove')) return {state:'already_downloaded'};
+            if(!text.includes('download')) return {state:'no_item'};
+            // The local download index can take a moment to hydrate after a
+            // navigation; avoid re-downloading a stored track.
+            await sleep(1200);
+            found=read();
+            if(!found) return {state:'waiting'};
+            text=found.text;
+            if(text.includes('delete')||text.includes('remove')) return {state:'already_downloaded'};
+            if(!text.includes('download')) return {state:'no_item'};
+            const clickable=[...found.item.querySelectorAll('tp-yt-paper-item')]
+              .find((e)=>!e.hasAttribute('hidden')&&e.getBoundingClientRect().width>0)||found.item;
             clickable.click();
             return {state:'downloaded'};
           })()`,
@@ -810,6 +982,267 @@ end tell`;
       await this.closeMenu();
     }
     return { ok: false, action: 'menu_failed' };
+  }
+
+  /** Wait for a download started from the player bar menu to finish. */
+  async waitPlayerBarDownload(
+    opts: { timeoutMs?: number; onProgress?: (state: string) => void } = {},
+  ): Promise<'downloaded' | 'timeout'> {
+    const deadline = Date.now() + (opts.timeoutMs ?? 5 * 60_000);
+    let lastToast = '';
+    for (let i = 0; Date.now() < deadline; i++) {
+      await sleep(1000);
+      const toast = (await this.downloadProgress().catch(() => null)) ?? '';
+      if (toast && toast !== lastToast) {
+        lastToast = toast;
+        opts.onProgress?.(toast);
+      }
+      if (/downloaded/i.test(toast) && !/downloading/i.test(toast)) return 'downloaded';
+      if (i % 4 === 3) {
+        const opened = await this.tab.js<boolean>(
+          `(()=>{const bar=document.querySelector('ytmusic-player-bar');` +
+            `const b=bar&&bar.querySelector('ytmusic-menu-renderer button');` +
+            `if(!b) return false; b.click(); return true;})()`,
+        );
+        if (opened) {
+          await sleep(450);
+          const text = await this.tab.js<string | null>(
+            `(()=>{const ps=[...document.querySelectorAll('ytmusic-menu-popup-renderer')].filter((p)=>p.getBoundingClientRect().width>0);` +
+              `const p=ps[ps.length-1]; if(!p) return null;` +
+              `const item=p.querySelector('ytmusic-menu-service-item-download-renderer');` +
+              `return item?((item.textContent||'').trim().toLowerCase()):null;})()`,
+          );
+          await this.closeMenu();
+          if (text && /delete|remove/.test(text)) return 'downloaded';
+        }
+      }
+      opts.onProgress?.('downloading…');
+    }
+    return 'timeout';
+  }
+
+  /**
+   * The header's download control state: an album page has a button labelled
+   * "Download"/"Remove download", a playlist page only exposes the item in the
+   * header's Action menu. The toast is included as a second signal.
+   */
+  async pageDownloadState(): Promise<{
+    hasHeader: boolean;
+    label: string | null;
+    toast: string | null;
+  }> {
+    return (
+      (await this.tab.js<{
+        hasHeader: boolean;
+        label: string | null;
+        toast: string | null;
+      }>(
+        `(()=>{
+          const h=document.querySelector('ytmusic-responsive-header-renderer,ytmusic-detail-header-renderer,ytmusic-header-renderer');
+          let label=null;
+          if(h){
+            label=[...h.querySelectorAll('button,[role="button"]')]
+              .map((b)=>(b.getAttribute('aria-label')||b.innerText||'').trim())
+              .find((t)=>/download/i.test(t))||null;
+          }
+          const toast=[...document.querySelectorAll('tp-yt-paper-toast, ytmusic-video-download-toast-renderer')]
+            .map((e)=>(e.innerText||'').trim())
+            .find((s)=>/Downloading|Downloaded/i.test(s))||null;
+          return {hasHeader:!!h,label,toast};
+        })()`,
+      )) ?? { hasHeader: false, label: null, toast: null }
+    );
+  }
+
+  /** Click the album header's Download button, if the page has one. */
+  async clickHeaderDownload(): Promise<'clicked' | 'already_downloaded' | 'none'> {
+    return (
+      (await this.tab.js<'clicked' | 'already_downloaded' | 'none'>(
+        `(()=>{
+          const h=document.querySelector('ytmusic-responsive-header-renderer,ytmusic-detail-header-renderer,ytmusic-header-renderer');
+          if(!h) return 'none';
+          const b=[...h.querySelectorAll('button,[role="button"]')].find((x)=>{
+            const l=(x.getAttribute('aria-label')||'').trim().toLowerCase();
+            return l==='download'||l==='downloaded'||l.startsWith('remove')||l.startsWith('delete');
+          });
+          if(!b) return 'none';
+          const l=(b.getAttribute('aria-label')||'').trim().toLowerCase();
+          if(l==='downloaded'||l.includes('remove')||l.includes('delete')) return 'already_downloaded';
+          b.click(); return 'clicked';
+        })()`,
+      )) ?? 'none'
+    );
+  }
+
+  /** Click Download in an album/playlist page's header Action menu. */
+  async clickHeaderMenuDownload(): Promise<
+    'clicked' | 'already_downloaded' | 'in_progress' | 'none'
+  > {
+    await this.closeMenu();
+    return (
+      (await this.tab.js<'clicked' | 'already_downloaded' | 'in_progress' | 'none'>(
+        `(async()=>{
+          const sleep=(ms)=>new Promise((r)=>setTimeout(r,ms));
+          const h=document.querySelector('ytmusic-responsive-header-renderer,ytmusic-detail-header-renderer,ytmusic-header-renderer');
+          if(!h) return 'none';
+          const btn=h.querySelector('ytmusic-menu-renderer button[aria-label="Action menu"]')||h.querySelector('ytmusic-menu-renderer button');
+          if(!btn) return 'none';
+          btn.click();
+          await sleep(500);
+          const popups=[...document.querySelectorAll('ytmusic-menu-popup-renderer')].filter((p)=>p.getBoundingClientRect().width>0);
+          const popup=popups[popups.length-1];
+          if(!popup) return 'none';
+          const items=[...popup.querySelectorAll('ytmusic-menu-service-item-download-renderer,ytmusic-menu-service-item-renderer')];
+          const item=items.find((e)=>/download/i.test((e.textContent||'')));
+          if(!item) return 'none';
+          const text=(item.textContent||'').trim().toLowerCase();
+          if(text.includes('remove')||text.includes('delete')) return 'already_downloaded';
+          if(text.includes('cancel')) return 'in_progress';
+          const clickable=[...item.querySelectorAll('tp-yt-paper-item')]
+            .find((e)=>!e.hasAttribute('hidden')&&e.getBoundingClientRect().width>0)||item;
+          clickable.click();
+          return 'clicked';
+        })()`,
+      )) ?? 'none'
+    );
+  }
+
+  /** Read the header menu's download item, leaving the menu closed. */
+  async headerDownloadItemText(): Promise<string | null> {
+    await this.closeMenu();
+    const text = await this.tab
+      .js<string | null>(
+        `(async()=>{
+          const sleep=(ms)=>new Promise((r)=>setTimeout(r,ms));
+          const h=document.querySelector('ytmusic-responsive-header-renderer,ytmusic-detail-header-renderer,ytmusic-header-renderer');
+          if(!h) return null;
+          const btn=h.querySelector('ytmusic-menu-renderer button[aria-label="Action menu"]')||h.querySelector('ytmusic-menu-renderer button');
+          if(!btn) return null;
+          btn.click();
+          await sleep(450);
+          const popups=[...document.querySelectorAll('ytmusic-menu-popup-renderer')].filter((p)=>p.getBoundingClientRect().width>0);
+          const popup=popups[popups.length-1];
+          if(!popup) return null;
+          const item=[...popup.querySelectorAll('ytmusic-menu-service-item-download-renderer,ytmusic-menu-service-item-renderer')]
+            .find((e)=>/download/i.test((e.textContent||'')));
+          return item?((item.textContent||'').trim()):null;
+        })()`,
+      )
+      .catch(() => null);
+    await this.closeMenu();
+    return text ?? null;
+  }
+
+  /**
+   * Download the album/playlist on the current page, then wait for the app to
+   * finish. Albums expose a header button; playlists use the Action menu.
+   */
+  async downloadPage(
+    opts: {
+      timeoutMs?: number;
+      onProgress?: (state: string) => void;
+    } = {},
+  ): Promise<{
+    ok: boolean;
+    action: 'downloaded' | 'already_downloaded' | 'no_download' | 'timeout';
+    message?: string;
+  }> {
+    const timeout = opts.timeoutMs ?? 15 * 60_000;
+    const deadline = Date.now() + timeout;
+    const first = await this.pageDownloadState();
+    if (first.label && /^(downloaded|remove|delete)/i.test(first.label)) {
+      return { ok: true, action: 'already_downloaded' };
+    }
+
+    let clicked: 'clicked' | 'already_downloaded' | 'in_progress' | 'none' = 'none';
+    for (let attempt = 0; attempt < 2 && clicked === 'none'; attempt++) {
+      clicked = await this.clickHeaderDownload();
+      if (clicked === 'none') clicked = await this.clickHeaderMenuDownload();
+      if (clicked === 'none') await sleep(700);
+    }
+    await this.closeMenu();
+    if (clicked === 'already_downloaded') return { ok: true, action: 'already_downloaded' };
+    if (clicked === 'none') {
+      return {
+        ok: false,
+        action: 'no_download',
+        message: 'the page offers no Download action',
+      };
+    }
+
+    let lastToast = '';
+    let retried = false;
+    for (let i = 0; Date.now() < deadline; i++) {
+      await sleep(1000);
+      const state = await this.pageDownloadState();
+      const toast = state.toast ?? '';
+      if (toast && toast !== lastToast) {
+        lastToast = toast;
+        opts.onProgress?.(toast);
+      }
+      if (/downloaded/i.test(toast) && !/downloading/i.test(toast)) {
+        return { ok: true, action: 'downloaded' };
+      }
+      if (state.label && /^(downloaded|remove|delete)/i.test(state.label)) {
+        return { ok: true, action: 'downloaded' };
+      }
+      if (state.label && /downloading/i.test(state.label)) {
+        opts.onProgress?.('downloading…');
+      }
+
+      // Playlists have no header button: reopen the menu occasionally to read
+      // its state, and retry once if the click clearly did not register.
+      if (i > 0 && i % 5 === 0) {
+        const text = await this.headerDownloadItemText().catch(() => null);
+        if (text && /remove|delete/i.test(text)) return { ok: true, action: 'downloaded' };
+        if (text && /download/i.test(text) && !/cancel/i.test(text) && !retried && i > 30) {
+          retried = true;
+          await this.clickHeaderMenuDownload();
+          await this.closeMenu();
+        }
+      }
+      opts.onProgress?.(
+        state.label && /download/i.test(state.label) && !/remove/i.test(state.label)
+          ? `download: ${state.label}`
+          : 'downloading…',
+      );
+    }
+    return {
+      ok: false,
+      action: 'timeout',
+      message: 'the download did not finish in time',
+    };
+  }
+
+  /**
+   * Wait for a row download started by downloadRow to finish. The app swaps
+   * "Download" for "Remove download" once the track is stored.
+   */
+  async waitRowDownload(
+    rowSelector: string,
+    match: { title?: string; artist?: string; videoId?: string } = {},
+    opts: { timeoutMs?: number; onProgress?: (state: string) => void } = {},
+  ): Promise<'downloaded' | 'timeout'> {
+    const deadline = Date.now() + (opts.timeoutMs ?? 5 * 60_000);
+    let lastToast = '';
+    for (let i = 0; Date.now() < deadline; i++) {
+      await sleep(1000);
+      const toast = (await this.downloadProgress().catch(() => null)) ?? '';
+      if (toast && toast !== lastToast) {
+        lastToast = toast;
+        opts.onProgress?.(toast);
+      }
+      if (/downloaded/i.test(toast) && !/downloading/i.test(toast)) return 'downloaded';
+      if (i % 4 === 3) {
+        if (await this.openRowMenu(rowSelector, match)) {
+          const text = ((await this.downloadItemText()) ?? '').toLowerCase();
+          await this.closeMenu();
+          if (text.includes('remove') || text.includes('delete')) return 'downloaded';
+        }
+      }
+      opts.onProgress?.('downloading…');
+    }
+    return 'timeout';
   }
 
   /**
