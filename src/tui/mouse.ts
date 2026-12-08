@@ -8,6 +8,8 @@ export interface MouseEvent {
   y: number;
   motion: boolean;
   release: boolean;
+  /** Wheel direction; absent on click and motion reports. */
+  wheel?: 'up' | 'down';
 }
 
 /** Any-event tracking plus the SGR extended coordinate encoding. */
@@ -59,7 +61,12 @@ export function createMouseFilter(
         const release = match[4] === 'm';
         const motion = (button & 32) !== 0;
         const wheel = (button & 64) !== 0;
-        if (!wheel) onMouse({ x, y, motion, release });
+        if (wheel) {
+          // Wheel up is 64, wheel down is 65; modifier bits do not matter.
+          onMouse({ x, y, motion: false, release: false, wheel: button & 1 ? 'down' : 'up' });
+        } else {
+          onMouse({ x, y, motion, release });
+        }
         pending = rest.slice(match[0].length);
         continue;
       }

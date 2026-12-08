@@ -5,7 +5,12 @@ import { Dots } from './tui/braille.js';
 import { BrailleArt, gridFromPixels } from './tui/art.js';
 import { createMouseFilter } from './tui/mouse.js';
 import { Visualizer } from './tui/scene.js';
-import { nextDownloaded } from './tui/app.js';
+import {
+  clampQueueSelection,
+  moveQueueSelection,
+  nextDownloaded,
+  queueStartIndex,
+} from './tui/app.js';
 import {
   detectColorMode,
   lerpHex,
@@ -376,7 +381,13 @@ test('louder audio advances the colour palette faster', () => {
 });
 
 test('mouse filter strips SGR reports and leaves keys alone', () => {
-  const events: Array<{ x: number; y: number; motion: boolean; release: boolean }> = [];
+  const events: Array<{
+    x: number;
+    y: number;
+    motion: boolean;
+    release: boolean;
+    wheel?: 'up' | 'down';
+  }> = [];
   const filter = createMouseFilter((event) => events.push(event));
 
   assert.equal(filter('a\x1b[<35;12;7Mbc'), 'abc');
@@ -391,6 +402,11 @@ test('mouse filter strips SGR reports and leaves keys alone', () => {
 
   assert.equal(filter('\x1b[<0;13;8m'), '');
   assert.deepEqual(events[2], { x: 12, y: 7, motion: false, release: true });
+
+  assert.equal(filter('\x1b[<64;13;8M'), '');
+  assert.deepEqual(events[3], { x: 12, y: 7, motion: false, release: false, wheel: 'up' });
+  assert.equal(filter('\x1b[<65;13;8M'), '');
+  assert.deepEqual(events[4], { x: 12, y: 7, motion: false, release: false, wheel: 'down' });
 
   assert.equal(filter('\x1b[A'), '\x1b[A');
 
@@ -408,4 +424,25 @@ test('offline skipping lands on the next downloaded queue row', () => {
   assert.equal(nextDownloaded(items, 3, 1, has), null);
   assert.equal(nextDownloaded(items, 0, -1, has), null);
   assert.equal(nextDownloaded(items, 0, 1, () => false), null);
+});
+
+test('queue hides rows that have already played', () => {
+  const items = [
+    { current: false },
+    { current: false },
+    { current: true },
+    { current: false },
+  ];
+  assert.equal(queueStartIndex(items), 2);
+  assert.equal(queueStartIndex([{ current: false }]), 0);
+  assert.equal(queueStartIndex([]), 0);
+
+  // A stale selection on history snaps forward to the current row.
+  assert.equal(clampQueueSelection(items, 0), 2);
+  assert.equal(clampQueueSelection(items, 3), 3);
+
+  // Moving up from the current row stays put; moving down advances.
+  assert.equal(moveQueueSelection(items, 2, -1), 2);
+  assert.equal(moveQueueSelection(items, 2, 1), 3);
+  assert.equal(moveQueueSelection(items, 3, 1), 3);
 });

@@ -90,6 +90,30 @@ const keysMedium =
   'space play  n/p skip  <-> seek  s shuf  r rep  j/k  / search  o offline  v vis  q quit';
 const keysShort = 'space play  n/p skip  <->  / find  o off  v vis  q quit';
 
+/** First queue row worth showing: the current item, hiding already-played rows. */
+export function queueStartIndex(items: Array<{ current: boolean }>): number {
+  const at = items.findIndex((item) => item.current);
+  return at < 0 ? 0 : at;
+}
+
+/** Keep a queue selection on the current or an upcoming row. */
+export function clampQueueSelection(
+  items: Array<{ current: boolean }>,
+  selected: number,
+): number {
+  return Math.max(queueStartIndex(items), Math.min(selected, items.length - 1));
+}
+
+/** Move the queue selection by `delta`, never onto an already-played row. */
+export function moveQueueSelection(
+  items: Array<{ current: boolean }>,
+  selected: number,
+  delta: number,
+): number {
+  const start = queueStartIndex(items);
+  return Math.max(start, Math.min(items.length - 1, selected + delta));
+}
+
 /** Position of the next row in `delta` direction whose track is stored offline. */
 export function nextDownloaded(
   items: Array<{ videoId: string | null }>,
@@ -179,6 +203,7 @@ export class Tui {
   private h = 24;
   private timer: NodeJS.Timeout | null = null;
   private lastQueueAt = 0;
+  private lastWheelAt = 0;
   private lastFrame = 0;
   private lastTapTry = 0;
   private baseT: number | null = null;
@@ -202,6 +227,10 @@ export class Tui {
     if (keys) this.input.write(keys);
   };
   private readonly onMouse = (event: MouseEvent) => {
+    if (event.wheel) {
+      this.onWheel(event);
+      return;
+    }
     if (this.search.open || event.release) {
       this.scene.clearPointer();
       return;
@@ -212,15 +241,35 @@ export class Tui {
       this.scene.clearPointer();
       return;
     }
-    const wantQueue = this.showQueue && this.items.length > 0 && this.w >= 72;
-    const qw = wantQueue ? Math.max(26, Math.min(38, Math.round(this.w * 0.32))) : 0;
-    const vizW = wantQueue ? this.w - qw - 1 : this.w;
+    const q = this.queuePane();
+    const vizW = q ? q.x - 1 : this.w;
     if (event.x < 0 || event.x >= vizW || event.y < top || event.y >= top + bh) {
       this.scene.clearPointer();
       return;
     }
     this.scene.setPointer(event.x, event.y - top, Date.now());
   };
+
+  /** Wheel over the queue pane moves its selection, throttled for trackpads. */
+  private onWheel(event: MouseEvent) {
+    const q = this.queuePane();
+    if (!q) return;
+    if (event.x < q.x || event.x >= q.x + q.w) return;
+    if (event.y < q.top || event.y >= q.top + q.h) return;
+    const now = Date.now();
+    if (now - this.lastWheelAt < 50) return;
+    this.lastWheelAt = now;
+    this.move(event.wheel === 'down' ? 1 : -1);
+  }
+
+  /** Queue pane geometry, or null when the pane is hidden. */
+  private queuePane(): { x: number; w: number; top: number; h: number } | null {
+    const top = 4;
+    const h = this.h - 5;
+    if (!this.showQueue || !this.items.length || this.w < 72 || h <= 2) return null;
+    const w = Math.max(26, Math.min(38, Math.round(this.w * 0.32)));
+    return { x: this.w - w, w, top, h };
+  }
   private readonly onSignal = () => this.stop();
 
   constructor(
@@ -376,9 +425,11 @@ export class Tui {
         this.items = items;
         if (this.follow) {
           const at = items.findIndex((i) => i.current);
-          if (at >= 0) this.selected = at;
+          this.selected = at >= 0 ? at : clampQueueSelection(items, this.selected);
         } else {
-          this.selected = Math.max(0, Math.min(this.selected, items.length - 1));
+          this.selected = clampQueueSelection(items, this.selected);
+          // Playback reached the row we were browsing: follow it again.
+          if (items[this.selected]?.current) this.follow = true;
         }
       } catch {
         /* leave the last queue on screen */
@@ -1036,7 +1087,8 @@ export class Tui {
         this.move(-1);
         break;
       case 'return': {
-        const item = this.items[this.selected];
+        const at = Math.max(queueStartIndex(this.items), this.selected);
+        const item = this.items[at];
         if (!item) break;
         if (this.offline && !this.downloaded(item.videoId)) {
           this.setStatus(`offline: ${item.title} is not downloaded`, 'alert');
@@ -1067,8 +1119,14 @@ export class Tui {
 
   private move(delta: number) {
     if (!this.items.length) return;
-    this.follow = false;
-    this.selected = Math.max(0, Math.min(this.items.length - 1, this.selected + delta));
+    this.selected = moveQueueSelection(this.items, this.selected, delta);
+    // Browsing away pauses auto-follow; coming back to the current row resumes it.
+    this.follow = Boolean(this.items[this.selected]?.current);
+  }
+
+  /** First queue row worth drawing: what is playing now, not what has played. */
+  private queueStart(): number {
+    return queueStartIndex(this.items);
   }
 
   // ------------------------------------------------------------ drawing
@@ -1176,17 +1234,16 @@ export class Tui {
     const w = this.w;
     if (bh <= 2) return;
 
-    const wantQueue = this.showQueue && this.items.length > 0 && w >= 72;
-    const qw = wantQueue ? Math.max(26, Math.min(38, Math.round(w * 0.32))) : 0;
-    const vizW = wantQueue ? w - qw - 1 : w;
+    const q = this.queuePane();
+    const vizW = q ? q.x - 1 : w;
 
     if (this.search.open) this.drawSearch(0, top, vizW, bh);
     else this.scene.draw(this.canvas, 0, top, vizW, bh);
 
-    if (!wantQueue) return;
-    const sepX = w - qw - 1;
-    this.canvas.vline(sepX, top, bh, '│', fg(THEME.faint, { dim: true }));
-    this.drawQueue(sepX + 1, top, qw, bh);
+    if (!q) return;
+    const sepX = q.x - 1;
+    this.canvas.vline(sepX, q.top, q.h, '│', fg(THEME.faint, { dim: true }));
+    this.drawQueue(q.x, q.top, q.w, q.h);
   }
 
   private drawSearch(x: number, y: number, w: number, h: number) {
@@ -1360,19 +1417,21 @@ export class Tui {
 
   private drawQueue(x: number, y: number, w: number, h: number) {
     const items = this.items;
+    const start = this.queueStart();
+    const shown = Math.max(0, items.length - start);
     this.canvas.text(x + 1, y, 'QUEUE', fg(THEME.amberDim, { bold: true }));
-    const count = `${items.length}`;
+    const count = `${shown}`;
     this.canvas.text(x + w - count.length - 1, y, count, fg(THEME.faint));
 
     const rows = h - 1;
     if (rows < 1) return;
     const half = Math.floor(rows / 2);
-    const maxTop = Math.max(0, items.length - rows);
-    const anchor = this.follow ? items.findIndex((i) => i.current) : this.selected;
+    const maxTop = Math.max(0, shown - rows);
+    const anchor = (this.follow ? items.findIndex((i) => i.current) : this.selected) - start;
     const top = Math.max(0, Math.min(maxTop, (anchor < 0 ? 0 : anchor) - half));
 
     for (let r = 0; r < rows; r++) {
-      const i = top + r;
+      const i = start + top + r;
       const item = items[i];
       if (!item) break;
       const rowY = y + 1 + r;
@@ -1387,7 +1446,7 @@ export class Tui {
       const style: Style = isSel ? { ...base, bg: '#33281c' } : base;
 
       const marker = isCur ? '▶' : ' ';
-      const num = String(item.index + 1).padStart(2);
+      const num = String(i - start + 1).padStart(2);
       const len = item.length ?? '';
       const titleW = w - 6 - (len ? len.length + 1 : 0);
       const title = truncate(item.title, Math.max(4, titleW));
