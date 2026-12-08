@@ -2,7 +2,52 @@
 
 ## Unreleased
 
+### Fixed
+
+- TUI colour runs now reset the previous ANSI background before applying a new
+  style, so the stage artwork no longer tints the queue separator or queue rows.
+
 ### Added
+
+- The TUI stage is now static braille album art with a foreground three-mode
+  audio visualizer drawn over the lower part of the artwork: spectrum bars,
+  mirrored bars and audio dots. There is no background panel, so the cover
+  shows through the gaps. The visualizer palette is chosen for high contrast
+  against the cover's average colour. `v` cycles the styles; the visualizer
+  glyphs are voxel particles, so moving the mouse through them scatters them
+  and they spring back, while the artwork behind stays still. The braille art
+  follows the reverse-engineered layout from AI Art Weekly #116. The cover is
+  requested at up to 2000px (typically host-capped around 1440px), sampled into
+  a 480×240 detail-preserving grid and cached per track, with a generated
+  blue-hour scene as the fallback when artwork cannot be read.
+
+- `ytm sync`: imports the downloaded albums and tracks from your Chrome profile
+  into the headless player's own store; `ytm sync --auto` skips the import when
+  the player already has everything Chrome has. YouTube Music keeps downloads
+  per browser profile, so this is how the CLI and TUI see the same offline
+  library Chrome does without downloading everything again. The media store is
+  APFS-cloned where possible; the import is a snapshot.
+
+- The TUI checks Chrome's downloads at startup and runs `ytm sync --auto` in a
+  separate background process, so opening the TUI never waits for it. A
+  `CHECKING` / `SYNCING` badge, a stage banner and the footer show progress;
+  polling pauses only while the player store is being replaced, and the TUI
+  reconnects when the import finishes. `--sync` forces an import and `--no-sync`
+  turns the check off.
+
+- The TUI can search: `/` opens a live, debounced search over YouTube Music
+  songs/albums/playlists, your library, and your downloads. Results are one
+  relevance-ranked list with duplicates merged, a `💾` in front of downloaded
+  rows and a `LIB` tag on library rows; `↑`/`↓` moves, `enter` plays (albums
+  and playlists start in full), `esc` closes and `ctrl+u` clears. Offline mode
+  narrows search to downloaded rows. Search never downloads anything: playing
+  a result does not add it to your downloads.
+
+- The TUI has an offline switch: `o` toggles it (and `ytm tui --offline` starts
+  with it on). While on, an `OFFLINE` badge shows, queue rows that are not
+  downloaded dim, `n`/`p` jump to the next/previous downloaded track and `enter`
+  refuses rows that are not stored; the index comes from the player being
+  driven, same as the CLI gate.
 
 - `ytm stop`: stops playback and rewinds to the start of the track, for when
   pausing is not enough but shutting the player down (`ytm browser stop`) is too
@@ -57,6 +102,14 @@
   and a status banner when the player stalls or signs out, reconnecting on its
   own.
 
+### Changed
+
+- TUI search results no longer replace the queue: `enter` uses the app's "Play
+  next", inserts the selected song/album/playlist after the current item, and
+  then skips to it, so everything that was already queued continues afterwards.
+  The row matcher now prefers the row's own title over an album name in a
+  byline, so the right track is queued.
+
 ### Removed
 
 - Volume and mute control: the `ytm volume`, `ytm mute` and `ytm unmute`
@@ -67,6 +120,10 @@
 
 ### Fixed
 
+- Downloaded tracks and albums keep their titles: names are resolved from the
+  public API (library album details plus individual track lookups) and cached,
+  instead of scraping the multi-thousand-row downloads views, which could stall
+  the headless renderer.
 - `ytm downloads --source player` fails when the player is not usable instead of
   silently reading the Chrome profile, so a forced source means what it says.
 - Downloads-view titles annotate the stored ids instead of replacing them: a

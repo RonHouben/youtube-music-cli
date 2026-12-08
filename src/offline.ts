@@ -10,9 +10,9 @@
  *                                        the album/playlist id
  *
  * Enumerating keys is one page-level query and needs neither the UI nor the
- * blob store (the 13 GB of media). Titles are not stored readably, so names
- * come from the app's local downloads views when the player is usable; a
- * Chrome profile can always be read through a temporary headless browser.
+ * blob store (the 13 GB of media). Titles are not stored readably, so they are
+ * resolved from the public API and cached (see names.ts); a Chrome profile can
+ * always be read through a temporary headless browser.
  */
 import { spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, unlinkSync } from 'node:fs';
@@ -21,6 +21,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CHROME, Cdp, headlessStatus } from './cdp.js';
 import { chromeProfileDir } from './chrome-cookies.js';
+import { resolveNames } from './names.js';
 import type { Client } from './client.js';
 
 export interface NamedItem {
@@ -303,90 +304,6 @@ export async function readChromeOffline(profile = chromeProfileDir()): Promise<S
   }
 }
 
-// ------------------------------------------------------------ app views
-
-const READY = `(()=>{const n=document.querySelectorAll('ytmusic-two-row-item-renderer,ytmusic-responsive-list-item-renderer').length;
-  return n > 0 || !!document.querySelector('ytmusic-background-promo-renderer,ytmusic-message-renderer');})()`;
-
-async function expand(client: Client): Promise<void> {
-  let prev = -1;
-  for (let i = 0; i < 8; i++) {
-    const n =
-      (await client.tab.js<number>(
-        "document.querySelectorAll('ytmusic-two-row-item-renderer,ytmusic-responsive-list-item-renderer').length",
-      )) ?? 0;
-    if (n === prev) break;
-    prev = n;
-    await client.tab.js("(()=>{window.scrollTo(0,document.documentElement.scrollHeight);return 's';})()");
-    await sleep(600);
-  }
-}
-
-const ALBUM_ITEMS = `(()=>{
-  const out=[];
-  for (const el of document.querySelectorAll('ytmusic-two-row-item-renderer')) {
-    const lines=(el.innerText||'').split('\\n').map((s)=>s.trim()).filter(Boolean);
-    if (!lines.length) continue;
-    const a=el.querySelector('a[href]')||el.closest('a[href]');
-    let id=null;
-    if (a) {
-      const href=a.getAttribute('href')||'';
-      const m=href.match(/[?&]list=([A-Za-z0-9_-]+)/)||href.match(/browse\\/([A-Za-z0-9_-]+)/);
-      if (m) id=m[1];
-    }
-    const artist=lines.slice(1).find((l)=>l!=='Album'&&l!=='EP'&&l!=='Single');
-    out.push({id, title:lines[0], artist});
-  }
-  return out;
-})()`;
-
-const TRACK_ITEMS = `(()=>{
-  const out=[];
-  for (const el of document.querySelectorAll('ytmusic-responsive-list-item-renderer')) {
-    const lines=(el.innerText||'').split('\\n').map((s)=>s.trim()).filter(Boolean);
-    if (!lines.length) continue;
-    const a=el.querySelector('a[href*="watch?v="]');
-    let id=null;
-    if (a) {
-      const m=(a.getAttribute('href')||'').match(/[?&]v=([A-Za-z0-9_-]+)/);
-      if (m) id=m[1];
-    }
-    out.push({ id, title: lines[0], artist: (lines[1] ?? '').split('•').pop()?.trim() });
-  }
-  return out;
-})()`;
-
-/** Merge names from a downloads view onto the stored ids; never adds or drops rows. */
-export function annotate(
-  stored: NamedItem[],
-  rows: NamedItem[],
-): { items: NamedItem[]; matched: number } {
-  const byId = new Map<string, NamedItem>();
-  for (const row of rows) if (row.id) byId.set(row.id, row);
-  let matched = 0;
-  const items = stored.map((it) => {
-    const hit = it.id ? byId.get(it.id) : undefined;
-    if (!hit) return it;
-    matched++;
-    return { ...it, title: hit.title ?? it.title, artist: hit.artist ?? it.artist };
-  });
-  return { items, matched };
-}
-
-async function readView(client: Client, browseId: string, itemsJs: string): Promise<NamedItem[]> {
-  const ok = await client.spa({ browseEndpoint: { browseId } }, READY, 15000).catch(() => false);
-  if (!ok) return [];
-  await expand(client);
-  const items = (await client.tab.js<NamedItem[]>(itemsJs)) ?? [];
-  const seen = new Set<string>();
-  return items.filter((it) => {
-    const key = it.id || it.title || '';
-    if (!key || seen.has(key)) return false;
-    seen.add(key);
-    return Boolean(it.title);
-  });
-}
-
 // ------------------------------------------------------------ orchestration
 
 function build(found: Scan): { albums: NamedItem[]; tracks: NamedItem[] } {
@@ -452,23 +369,20 @@ export async function listOffline(
   if (!wantTracks) tracks = [];
   let named = false;
 
-  if (source === 'player' && opts.names !== false) {
+  if (opts.names !== false) {
     try {
-      // The views only *name* what is stored: rows are merged by id, never
-      // substituted, so a view that did not load cannot invent an item (or
-      // silently drop one) when the page still shows something else.
-      if (wantAlbums) {
-        const ui = await readView(client, 'FEmusic_offline_releases', ALBUM_ITEMS);
-        const res = annotate(albums, ui);
-        albums = res.items;
-        named = named || res.matched > 0;
-      }
-      if (wantTracks) {
-        const ui = await readView(client, 'FEmusic_offline_songs', TRACK_ITEMS);
-        const res = annotate(tracks, ui);
-        tracks = res.items;
-        named = named || res.matched > 0;
-      }
+      const ids = (items: NamedItem[]) =>
+        items.map((it) => it.id).filter((id): id is string => Boolean(id));
+      const names = await resolveNames(ids(albums), ids(tracks));
+      albums = albums.map((a) => {
+        const name = a.id ? names.albums.get(a.id) : undefined;
+        return name ? { ...a, title: name.title, artist: name.artist } : a;
+      });
+      tracks = tracks.map((t) => {
+        const name = t.id ? names.tracks.get(t.id) : undefined;
+        return name ? { ...t, title: name.title, artist: name.artist } : t;
+      });
+      named = albums.some((a) => a.title) || tracks.some((t) => t.title);
     } catch {
       /* fall back to the stored IDs */
     }
@@ -557,14 +471,19 @@ async function elsewhere(tab: boolean): Promise<string> {
   }
 }
 
+export interface OfflineLibrary {
+  report: OfflineReport;
+  index: OfflineIndex;
+}
+
 /**
- * The offline gate: the downloads of the player we are driving, or a clear
- * error. Reads only ids unless `names` is set (album titles cost two view loads).
+ * The offline gate with the named rows kept around as well: the TUI searches
+ * downloaded titles, so it needs both the id sets and what the views named.
  */
-export async function loadOfflineIndex(
+export async function loadOfflineLibrary(
   client: Client,
   opts: { names?: boolean } = {},
-): Promise<OfflineIndex> {
+): Promise<OfflineLibrary> {
   let report: OfflineReport;
   try {
     report = await listOffline(client, {
@@ -588,5 +507,16 @@ export async function loadOfflineIndex(
   if (!index.tracks.size && !index.albums.size) {
     throw new Error('could not read any downloaded ids from the player storage');
   }
-  return index;
+  return { report, index };
+}
+
+/**
+ * The offline gate: the downloads of the player we are driving, or a clear
+ * error. Reads only ids unless `names` is set (album titles cost two view loads).
+ */
+export async function loadOfflineIndex(
+  client: Client,
+  opts: { names?: boolean } = {},
+): Promise<OfflineIndex> {
+  return (await loadOfflineLibrary(client, opts)).index;
 }

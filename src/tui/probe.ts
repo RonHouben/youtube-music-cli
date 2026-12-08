@@ -1,4 +1,5 @@
-/** Page probes and the WebAudio tap. */
+/** Page probes, the WebAudio tap and album-art sampling. */
+import { ASCII_CHARSET, type ArtPixelGrid } from './art.js';
 
 export interface TabLike {
   js<T = unknown>(expression: string): Promise<T | null>;
@@ -28,6 +29,8 @@ export interface PlayerProbe {
   freq: number[] | null;
   shuffle: string | null;
   repeat: string | null;
+  /** Cover-art URL currently shown by the player bar, if any. */
+  art: string | null;
   /** 0-4: HAVE_NOTHING … HAVE_ENOUGH_DATA. */
   readyState: number | null;
   /** NETWORK_EMPTY/IDLE/LOADING/NO_SOURCE. */
@@ -43,6 +46,10 @@ const PROBE = `(()=>{
   const label=(p)=>{const b=buttons.find(x=>(x.getAttribute('aria-label')||'').startsWith(p));return b?b.getAttribute('aria-label'):null};
   const has=(l)=>buttons.some(x=>x.getAttribute('aria-label')===l);
   const text=(sel)=>{const e=bar&&bar.querySelector(sel);return e?e.textContent.trim():null};
+  const artImg=bar&&(bar.querySelector('#song-image img')||bar.querySelector('img#img')||bar.querySelector('img'));
+  const artSrc=artImg?(artImg.currentSrc||artImg.src||null):null;
+  // The player bar uses a 60px thumbnail; ask the same host for its largest size.
+  const art=artSrc?artSrc.replace(/=w\\d+-h\\d+/,'=w2000-h2000').replace(/=s\\d+/,'=s2000'):null;
   const tm=text('.time-info');
   const mm=tm&&tm.match(/(\\d+):(\\d+)\\s*\\/\\s*(\\d+):(\\d+)/);
   const barT=mm?(+mm[1])*60+(+mm[2]):null;
@@ -51,7 +58,7 @@ const PROBE = `(()=>{
   try{const pl=document.querySelector('ytmusic-player');if(pl&&pl.getPlayer)state=pl.getPlayer().getPlayerState()}catch(e){}
   const aligned=barT!=null&&v&&!v.paused&&Math.abs(v.currentTime-barT)<=4;
   let freq=null;
-  try{const s=window.__ytmVis; if(s&&s.an&&v&&!v.paused&&aligned){s.an.getByteFrequencyData(s.buf);freq=Array.from(s.buf)}}catch(e){}
+  try{const s=window.__ytmVis; if(s&&s.an&&s.el===v&&v&&!v.paused&&aligned){s.an.getByteFrequencyData(s.buf);freq=Array.from(s.buf)}}catch(e){}
   let buffered=null;
   try{
     if(v&&v.buffered&&v.buffered.length) buffered=Math.max(0,v.buffered.end(v.buffered.length-1)-v.currentTime);
@@ -65,6 +72,7 @@ const PROBE = `(()=>{
     d:v&&isFinite(v.duration)?v.duration:null,
     paused:v?v.paused:null, hasVideo:!!v,
     shuffle:label('Shuffle'), repeat:label('Repeat'),
+    art:art,
     readyState:v?v.readyState:null, networkState:v?v.networkState:null,
     buffered, freq
   };
@@ -74,6 +82,79 @@ export async function probePlayer(tab: TabLike): Promise<PlayerProbe> {
   const r = await tab.js<PlayerProbe>(PROBE);
   if (!r) throw new Error('no player');
   return r;
+}
+
+/**
+ * Sample the current cover art into a glyph/colour grid inside the player page.
+ * Doing it there lets Chrome decode the image and honour its CORS rules; the
+ * TUI never has to ship an image decoder. Returns null when the cover cannot be
+ * read (offline, CORS, no artwork, or the tab backend cannot await promises).
+ */
+export async function fetchArtGrid(
+  tab: TabLike,
+  url: string,
+  cols = 480,
+  maxRows = 240,
+): Promise<ArtPixelGrid | null> {
+  if (!url) return null;
+  const width = Math.max(8, Math.floor(cols));
+  const height = Math.max(4, Math.floor(maxRows));
+  const expression = `(async()=>{
+    const url=${JSON.stringify(url)};
+    const maxCols=${width};
+    const maxRows=${height};
+    const charset=${JSON.stringify(ASCII_CHARSET)};
+    const img=new Image();
+    img.crossOrigin='anonymous';
+    img.src=url;
+    try {
+      if(img.decode) await img.decode();
+      else await new Promise((res,rej)=>{img.onload=res;img.onerror=rej});
+    } catch(e) { return null; }
+    const iw=img.naturalWidth||img.width, ih=img.naturalHeight||img.height;
+    if(!iw||!ih) return null;
+    let cw=maxCols;
+    let ch=Math.max(1, Math.round(cw*(ih/iw)*0.5));
+    if(ch>maxRows){ ch=maxRows; cw=Math.max(1, Math.round(ch/((ih/iw)*0.5))); }
+    const cv=document.createElement('canvas');
+    cv.width=cw; cv.height=ch;
+    const ctx=cv.getContext('2d',{willReadFrequently:true});
+    if(!ctx) return null;
+    ctx.drawImage(img,0,0,cw,ch);
+    let data;
+    try { data=ctx.getImageData(0,0,cw,ch).data; } catch(e) { return null; }
+    const chars=new Array(cw*ch);
+    const colors=new Array(cw*ch);
+    for(let i=0;i<cw*ch;i++){
+      const j=i*4, r=data[j], g=data[j+1], b=data[j+2], a=data[j+3];
+      if(a<16){ chars[i]=' '; colors[i]=0; continue; }
+      const brightness=0.299*r+0.587*g+0.114*b;
+      const idx=Math.min(charset.length-1, Math.floor(brightness/256*charset.length));
+      chars[i]=charset[idx];
+      const gray=0.2989*r+0.587*g+0.114*b;
+      const sat=1.2;
+      const rr=Math.max(0,Math.min(255,Math.round(gray+sat*(r-gray))));
+      const gg=Math.max(0,Math.min(255,Math.round(gray+sat*(g-gray))));
+      const bb=Math.max(0,Math.min(255,Math.round(gray+sat*(b-gray))));
+      colors[i]=(rr<<16)|(gg<<8)|bb;
+    }
+    return {cols:cw,rows:ch,chars:chars.join(''),colors:colors};
+  })()`;
+
+  const out = await tab.js<ArtPixelGrid | null>(expression);
+  if (
+    !out ||
+    typeof out.cols !== 'number' ||
+    typeof out.rows !== 'number' ||
+    typeof out.chars !== 'string' ||
+    !Array.isArray(out.colors) ||
+    out.cols <= 0 ||
+    out.rows <= 0 ||
+    out.chars.length !== out.cols * out.rows
+  ) {
+    return null;
+  }
+  return out;
 }
 
 const INSTALL = `(async()=>{

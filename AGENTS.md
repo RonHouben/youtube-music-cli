@@ -65,6 +65,7 @@ ytm downloads                     # offline albums/tracks on this device
 
 ytm browser start | stop | status  # headless player lifecycle
 ytm listen                         # Vidami Blue foot pedal → playback
+ytm tui                            # full-screen player; `/` searches
 ytm doctor
 ```
 
@@ -76,6 +77,17 @@ ytm doctor
 - "queue X" / "play X next" → `ytm queue add "X"` (appends; there is no
   play-next command, and albums are not queued as a unit).
 - "what's in the queue?" → `ytm queue list`.
+- "search while the TUI is open" → press `/` there: live results over the
+  catalog, library and downloads; `enter` queues the selection after the
+  current item and starts it (albums/playlists in full) without replacing the
+  queue, `esc` closes. Offline mode limits it to downloaded rows, and it never
+  downloads from the result list.
+- "my Chrome downloads are missing from the CLI/TUI" → YouTube Music keeps
+  downloads per browser profile. Run `ytm sync` (or use the TUI, which runs
+  `ytm sync --auto` in the background at startup and shows CHECKING/SYNCING) to
+  copy Chrome's store into the headless player; re-run it after downloading more
+  in Chrome. `--tab` would use Chrome directly but needs JavaScript from Apple
+  Events, which recent Chrome often refuses.
 - "download everything missing" → dry-run first, report the count, then run it
   and report the stats.
 - "is <album> downloaded?" → `ytm album state "<album>"`.
@@ -97,7 +109,7 @@ ytm doctor
 
 ```
 src/        CLI implementation (cdp.ts = headless backend, bridge.ts = tab backend,
-            hid.ts = foot pedal listener + hidutil remap)
+            hid.ts = foot pedal listener + hidutil remap, tui/ = full-screen player)
 native/     hid-listen.swift, the HID reader built by `npm run build:native`
 scripts/    packaging (CLI .pkg with an embedded Node runtime)
 skills/     portable AI skill(s)

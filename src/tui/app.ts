@@ -1,9 +1,38 @@
 /** Full-screen player: header, visualizer, queue and key bindings. */
+import { spawn, type ChildProcess } from 'node:child_process';
 import { emitKeypressEvents, type Key } from 'node:readline';
+import { PassThrough } from 'node:stream';
 import type { Client } from '../client.js';
+import {
+  albumPlaylistId,
+  libraryAlbums,
+  libraryPlaylists,
+  searchAlbums,
+  searchPlaylists,
+  searchSongs,
+  type AlbumRef,
+  type PlaylistRef,
+} from '../api.js';
 import { Canvas } from './canvas.js';
 import { THEME, Visualizer } from './scene.js';
-import { installAudioTap, jumpToQueueItem, probePlayer, type PlayerProbe } from './probe.js';
+import { fallbackArt, gridFromPixels, type ArtGrid } from './art.js';
+import { createMouseFilter, MOUSE_OFF, MOUSE_ON, type MouseEvent } from './mouse.js';
+import {
+  fetchArtGrid,
+  installAudioTap,
+  jumpToQueueItem,
+  probePlayer,
+  type PlayerProbe,
+} from './probe.js';
+import { loadOfflineLibrary, type OfflineReport } from '../offline.js';
+import { readSyncLock, readSyncState } from '../sync.js';
+import {
+  catalogResults,
+  localResults,
+  mergeAndRank,
+  primaryByline,
+  type SearchResult,
+} from './search.js';
 import {
   ALT_OFF,
   ALT_ON,
@@ -12,6 +41,7 @@ import {
   CURSOR_SHOW,
   detectColorMode,
   lerpHex,
+  textWidth,
   truncate,
   type ColorMode,
   type Style,
@@ -21,6 +51,10 @@ export interface TuiOptions {
   fps?: number;
   showQueue?: boolean;
   color?: ColorMode;
+  /** Start with offline mode on (the `o` key toggles it either way). */
+  offline?: boolean;
+  /** true forces a Chrome download sync, false disables it; default checks. */
+  sync?: boolean;
 }
 
 interface QueueItem {
@@ -29,15 +63,43 @@ interface QueueItem {
   byline: string;
   length: string | null;
   current: boolean;
+  videoId: string | null;
+}
+
+interface SearchState {
+  open: boolean;
+  query: string;
+  results: SearchResult[];
+  selected: number;
+  loading: boolean;
+  error: string | null;
+  /** When the debounced search should run (epoch ms, 0 = idle). */
+  due: number;
+  /** Bumped on every edit so stale responses are dropped. */
+  seq: number;
+  ranQuery: string;
 }
 
 type Tone = 'info' | 'ok' | 'alert';
 
 const keys =
-  'space play/pause  n/p track  <-> seek  l like  s shuffle  r repeat  j/k queue  enter play  q quit';
+  'space play/pause  n/p track  <-> seek  l like  s shuffle  r repeat  j/k queue  enter play  / search  o offline  v vis  q quit';
 const keysMedium =
-  'space play  n/p skip  <-> seek  s shuffle  r repeat  j/k queue  q quit';
-const keysShort = 'space play  n/p skip  <-> seek  s shuf  r rep  j/k  q quit';
+  'space play  n/p skip  <-> seek  s shuf  r rep  j/k  / search  o offline  v vis  q quit';
+const keysShort = 'space play  n/p skip  <->  / find  o off  v vis  q quit';
+
+/** Position of the next row in `delta` direction whose track is stored offline. */
+export function nextDownloaded(
+  items: Array<{ videoId: string | null }>,
+  from: number,
+  delta: 1 | -1,
+  has: (videoId: string | null) => boolean,
+): number | null {
+  for (let i = from + delta; i >= 0 && i < items.length; i += delta) {
+    if (has(items[i].videoId)) return i;
+  }
+  return null;
+}
 
 function clock(sec: number): string {
   sec = Math.max(0, Math.floor(sec));
@@ -58,6 +120,17 @@ export class Tui {
   private readonly frameMs: number;
   private readonly showQueue: boolean;
 
+  /** Key bytes after the SGR mouse reports have been removed. */
+  private readonly input = new PassThrough();
+  private readonly filterMouse = createMouseFilter((event) => this.onMouse(event));
+
+  private artUrl: string | null = null;
+  private artPending: string | null = null;
+  private artSeq = 0;
+  private artGrid: ArtGrid | null = null;
+  private readonly artCache = new Map<string, ArtGrid>();
+  private readonly artFailed = new Set<string>();
+
   private probe: PlayerProbe | null = null;
   private error: string | null = null;
   private items: QueueItem[] = [];
@@ -65,10 +138,38 @@ export class Tui {
   private follow = true;
   private busy = false;
   private running = false;
+  private offline = false;
+  private offlineTracks: Set<string> | null = null;
+  private offlineReport: OfflineReport | null = null;
+  private offlinePromise: Promise<boolean> | null = null;
+  private offlineError: string | null = null;
+
+  private libAlbums: AlbumRef[] | null = null;
+  private libPlaylists: PlaylistRef[] | null = null;
+  private libPromise: Promise<void> | null = null;
+
+  private readonly search: SearchState = {
+    open: false,
+    query: '',
+    results: [],
+    selected: 0,
+    loading: false,
+    error: null,
+    due: 0,
+    seq: 0,
+    ranQuery: '',
+  };
 
   private status = '';
   private tone: Tone = 'info';
   private statusUntil = 0;
+
+  private syncing = false;
+  private syncBlocking = false;
+  private syncChild: ChildProcess | null = null;
+  private lastLockAt = 0;
+  private syncStartedAt = 0;
+  private readonly syncOption: boolean | undefined;
 
   private prevLines: string[] | null = null;
   private w = 80;
@@ -93,6 +194,30 @@ export class Tui {
   };
   private readonly onKeypress = (str: string | undefined, key: Key | undefined) =>
     this.handleKey(str, key);
+  private readonly onInput = (chunk: Buffer) => {
+    const keys = this.filterMouse(chunk);
+    if (keys) this.input.write(keys);
+  };
+  private readonly onMouse = (event: MouseEvent) => {
+    if (this.search.open || event.release) {
+      this.scene.clearPointer();
+      return;
+    }
+    const top = 4;
+    const bh = this.h - 5;
+    if (this.w < 44 || this.h < 11 || bh <= 2) {
+      this.scene.clearPointer();
+      return;
+    }
+    const wantQueue = this.showQueue && this.items.length > 0 && this.w >= 72;
+    const qw = wantQueue ? Math.max(26, Math.min(38, Math.round(this.w * 0.32))) : 0;
+    const vizW = wantQueue ? this.w - qw - 1 : this.w;
+    if (event.x < 0 || event.x >= vizW || event.y < top || event.y >= top + bh) {
+      this.scene.clearPointer();
+      return;
+    }
+    this.scene.setPointer(event.x, event.y - top, Date.now());
+  };
   private readonly onSignal = () => this.stop();
 
   constructor(
@@ -103,6 +228,8 @@ export class Tui {
     this.frameMs = 1000 / Math.max(1, Math.min(30, opts.fps ?? 12));
     this.canvas = new Canvas(80, 24);
     this.showQueue = opts.showQueue ?? true;
+    this.offline = Boolean(opts.offline);
+    this.syncOption = opts.sync;
   }
 
   async run(): Promise<void> {
@@ -113,11 +240,12 @@ export class Tui {
       this.resolveStop = resolve;
     });
     this.entered = true;
-    process.stdout.write(ALT_ON + CLEAR + CURSOR_HIDE);
-    emitKeypressEvents(process.stdin);
+    process.stdout.write(ALT_ON + CLEAR + CURSOR_HIDE + MOUSE_ON);
     process.stdin.setRawMode(true);
     process.stdin.resume();
-    process.stdin.on('keypress', this.onKeypress);
+    emitKeypressEvents(this.input);
+    this.input.on('keypress', this.onKeypress);
+    process.stdin.on('data', this.onInput);
     process.stdout.on('resize', this.onResize);
     process.on('SIGINT', this.onSignal);
     process.on('SIGTERM', this.onSignal);
@@ -126,6 +254,8 @@ export class Tui {
     this.measure();
     this.running = true;
     this.loop();
+    const syncing = this.startSyncIfNeeded();
+    if (this.offline && !syncing) this.loadOffline();
     try {
       await done;
     } finally {
@@ -138,7 +268,8 @@ export class Tui {
     this.running = false;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    process.stdin.off('keypress', this.onKeypress);
+    this.input.off('keypress', this.onKeypress);
+    process.stdin.off('data', this.onInput);
     process.stdout.off('resize', this.onResize);
     process.off('SIGINT', this.onSignal);
     process.off('SIGTERM', this.onSignal);
@@ -157,7 +288,7 @@ export class Tui {
   private readonly restore = () => {
     if (!this.entered) return;
     this.entered = false;
-    process.stdout.write(`${CURSOR_SHOW}${ALT_OFF}`);
+    process.stdout.write(`${MOUSE_OFF}${CURSOR_SHOW}${ALT_OFF}`);
   };
 
   private measure() {
@@ -184,7 +315,22 @@ export class Tui {
     const now = Date.now();
     const dt = this.lastFrame ? (now - this.lastFrame) / 1000 : 1 / 12;
     this.lastFrame = now;
-    if (!this.busy) await this.poll();
+    if (this.search.open && this.search.due && now >= this.search.due) {
+      this.search.due = 0;
+      void this.runSearch();
+    }
+    if (now - this.lastLockAt > 300) {
+      this.lastLockAt = now;
+      const lock = readSyncLock();
+      if (lock) {
+        // A sync started by us or by a manual `ytm sync`.
+        this.syncing = true;
+        this.syncBlocking = lock.phase === 'syncing';
+      } else if (this.syncing && !this.syncChild) {
+        this.finishSync(true);
+      }
+    }
+    if (!this.busy && !(this.syncing && this.syncBlocking)) await this.poll();
     this.scene.update(dt, this.probe?.freq ?? null, Boolean(this.probe?.playing));
     this.draw();
   }
@@ -203,6 +349,7 @@ export class Tui {
         this.baseAt = now;
       }
       this.probe = p;
+      this.syncArt(p.art);
       if (p.title && p.title !== this.lastTitle) {
         if (this.lastTitle !== null) this.scene.reset();
         this.lastTitle = p.title;
@@ -234,6 +381,77 @@ export class Tui {
         /* leave the last queue on screen */
       }
     }
+  }
+
+  private syncArt(url: string | null) {
+    if (url && url === this.artPending) return;
+    if (url && url === this.artUrl) {
+      if (this.artPending !== null) {
+        this.artPending = null;
+        this.artSeq++;
+      }
+      return;
+    }
+
+    const seq = ++this.artSeq;
+    this.artPending = url;
+
+    if (!url) {
+      if (this.artUrl !== null || !this.artGrid) {
+        this.artUrl = null;
+        this.artGrid = fallbackArt();
+        this.scene.setGrid(this.artGrid);
+      }
+      return;
+    }
+    if (this.artFailed.has(url)) {
+      if (this.artUrl !== null || !this.artGrid) {
+        this.artUrl = null;
+        this.artGrid = fallbackArt();
+        this.scene.setGrid(this.artGrid);
+      }
+      return;
+    }
+
+    const cached = this.artCache.get(url);
+    if (cached) {
+      this.artPending = null;
+      this.artUrl = url;
+      this.artGrid = cached;
+      this.scene.setGrid(cached);
+      return;
+    }
+
+    void (async () => {
+      try {
+        const pixels = await fetchArtGrid(this.client.tab, url, 480, 240);
+        if (seq !== this.artSeq) return;
+        if (!pixels) {
+          this.artFailed.add(url);
+          this.artUrl = null;
+          this.artGrid = fallbackArt();
+          this.scene.setGrid(this.artGrid);
+          return;
+        }
+        const grid = gridFromPixels(pixels);
+        this.artCache.set(url, grid);
+        if (this.artCache.size > 4) {
+          const oldest = this.artCache.keys().next().value;
+          if (oldest !== undefined) this.artCache.delete(oldest);
+        }
+        this.artUrl = url;
+        this.artGrid = grid;
+        this.scene.setGrid(grid);
+      } catch {
+        if (seq !== this.artSeq) return;
+        this.artFailed.add(url);
+        this.artUrl = null;
+        this.artGrid = fallbackArt();
+        this.scene.setGrid(this.artGrid);
+      } finally {
+        if (seq === this.artSeq) this.artPending = null;
+      }
+    })();
   }
 
   private get stalled(): boolean {
@@ -280,15 +498,435 @@ export class Tui {
     }
   }
 
+  // ------------------------------------------------------------ sync
+
+  private startSyncIfNeeded(): boolean {
+    if (this.syncOption === false) return false;
+    if (this.client.backend !== 'headless') return false;
+    this.startSync(this.syncOption === true);
+    return true;
+  }
+
+  private startSync(force: boolean): void {
+    this.syncing = true;
+    this.syncBlocking = false;
+    this.lastLockAt = 0;
+    this.syncStartedAt = Date.now();
+    this.setStatus(
+      force ? 'syncing downloads…' : 'checking Chrome for new downloads…',
+      'info',
+    );
+
+    // Spawn a separate process: cloning the media store blocks the event loop,
+    // and it must keep running if the TUI quits.
+    const entry = process.argv[1];
+    const command = entry ? process.execPath : 'ytm';
+    const args = entry ? [...process.execArgv, entry, 'sync'] : ['sync'];
+    if (!force) args.push('--auto');
+
+    try {
+      const child = spawn(command, args, {
+        cwd: process.cwd(),
+        detached: true,
+        stdio: 'ignore',
+      });
+      this.syncChild = child;
+      child.unref();
+      child.on('exit', (code) => this.finishSync(code === 0));
+      child.on('error', () => this.finishSync(false, true));
+    } catch {
+      this.finishSync(false, true);
+    }
+  }
+
+  private finishSync(ok: boolean, spawnFailed = false): void {
+    if (!this.running) {
+      this.syncing = false;
+      this.syncBlocking = false;
+      this.syncChild = null;
+      return;
+    }
+    if (!this.syncing) return;
+    this.syncing = false;
+    this.syncBlocking = false;
+    this.syncChild = null;
+
+    const state = readSyncState();
+    const fresh = state != null && Date.parse(state.at) >= this.syncStartedAt - 5000;
+    const failed = spawnFailed || state?.ok === false || (!ok && !fresh);
+
+    // The sync may have stopped and started the player; reconnect to the new
+    // browser and reload the download index.
+    (this.client.tab as { reset?: () => void }).reset?.();
+    this.offlineReport = null;
+    this.offlineTracks = null;
+    this.lastQueueAt = 0;
+    this.error = null;
+
+    if (failed) {
+      this.setStatus(`sync failed: ${state?.error ?? 'run ytm sync for details'}`, 'alert');
+      return;
+    }
+
+    if (state?.upToDate) {
+      this.setStatus('downloads are up to date', 'ok');
+    } else if (state?.tracks != null) {
+      this.setStatus(
+        `downloads synced — ${state.tracks} tracks / ${state.albums ?? 0} albums`,
+        'ok',
+      );
+    } else {
+      this.setStatus('downloads synced', 'ok');
+    }
+
+    if (this.offline) this.loadOffline();
+    if (this.search.open) this.loadSearchSources();
+    this.refreshSearch();
+  }
+
+  // ------------------------------------------------------------ offline
+
+  private downloaded(videoId: string | null): boolean {
+    return Boolean(videoId && this.offlineTracks?.has(videoId));
+  }
+
+  /** Read the player's download store once; search and the gate share it. */
+  private loadOfflineData(): Promise<boolean> {
+    if (this.offlineReport) return Promise.resolve(true);
+    if (this.offlinePromise) return this.offlinePromise;
+    this.offlinePromise = loadOfflineLibrary(this.client, { names: true })
+      .then(({ index, report }) => {
+        this.offlineTracks = index.tracks;
+        this.offlineReport = report;
+        this.offlineError = null;
+        return true;
+      })
+      .catch((e) => {
+        this.offlineError = e instanceof Error ? e.message : String(e);
+        return false;
+      })
+      .finally(() => {
+        this.offlinePromise = null;
+        this.refreshSearch();
+      });
+    return this.offlinePromise;
+  }
+
+  private offlineCount(): string {
+    const n = this.offlineReport?.counts.tracks ?? this.offlineTracks?.size ?? 0;
+    return `${n} downloaded track${n === 1 ? '' : 's'}`;
+  }
+
+  /** Start with the gate on, but never leave it on when the store is unreadable. */
+  private loadOffline() {
+    this.setStatus('reading downloads…');
+    void this.loadOfflineData().then((ok) => {
+      if (!this.running) return;
+      if (!ok) {
+        this.offline = false;
+        this.setStatus(this.offlineError ?? 'could not read downloads', 'alert');
+        return;
+      }
+      this.offline = true;
+      this.setStatus(`offline on — ${this.offlineCount()}`, 'ok');
+      this.refreshSearch();
+    });
+  }
+
+  private toggleOffline() {
+    if (this.offline) {
+      this.offline = false;
+      this.setStatus('offline off — anything can play', 'ok');
+      this.refreshSearch();
+      return;
+    }
+    if (this.syncing) {
+      this.offline = true;
+      this.setStatus('syncing downloads…', 'info');
+      return;
+    }
+    if (this.offlineReport) {
+      this.offline = true;
+      this.setStatus(`offline on — ${this.offlineCount()}`, 'ok');
+      this.refreshSearch();
+      return;
+    }
+    this.setStatus('reading downloads…');
+    void this.loadOfflineData().then((ok) => {
+      if (!this.running) return;
+      if (ok) {
+        this.offline = true;
+        this.setStatus(`offline on — ${this.offlineCount()}`, 'ok');
+      } else {
+        this.setStatus(this.offlineError ?? 'could not read downloads', 'alert');
+      }
+      this.refreshSearch();
+    });
+  }
+
+  /** Re-run the current query when a library/download snapshot arrives. */
+  private refreshSearch() {
+    if (!this.search.open) return;
+    if (!this.search.query.trim()) return;
+    this.search.due = Date.now();
+  }
+
+  /** Skip within the queue when offline (only downloaded rows), else ask the app. */
+  private step(delta: 1 | -1) {
+    const skip = () =>
+      delta > 0
+        ? this.action('next track', () => this.client.next())
+        : this.action('previous track', () => this.client.previous());
+
+    const cur = this.items.findIndex((i) => i.current);
+    if (!this.offline || !this.offlineTracks || cur < 0) return void skip();
+
+    const at = nextDownloaded(this.items, cur, delta, (id) => this.downloaded(id));
+    if (at == null) {
+      this.setStatus(
+        `offline: no downloaded track ${delta > 0 ? 'after' : 'before'} this one`,
+        'alert',
+      );
+      return;
+    }
+    const item = this.items[at];
+    return void this.action(`playing ${item.title}`, async () => {
+      await jumpToQueueItem(this.client.tab, item.index);
+      this.follow = true;
+    });
+  }
+
+  // ------------------------------------------------------------ search
+
+  private openSearch() {
+    this.scene.clearPointer();
+    this.search.open = true;
+    this.search.query = '';
+    this.search.results = [];
+    this.search.selected = 0;
+    this.search.loading = false;
+    this.search.error = null;
+    this.search.due = 0;
+    this.search.ranQuery = '';
+    this.search.seq++;
+    this.loadSearchSources();
+  }
+
+  private closeSearch() {
+    this.search.open = false;
+    this.search.due = 0;
+    this.search.seq++;
+    this.search.loading = false;
+  }
+
+  /** Fetch the library and downloads once; catalog calls stay per keystroke. */
+  private loadSearchSources() {
+    if (!this.libPromise && !this.libAlbums) {
+      this.libPromise = Promise.allSettled([libraryAlbums(), libraryPlaylists()]).then(
+        ([albums, playlists]) => {
+          this.libAlbums = albums.status === 'fulfilled' ? albums.value : [];
+          this.libPlaylists = playlists.status === 'fulfilled' ? playlists.value : [];
+          this.libPromise = null;
+          this.refreshSearch();
+        },
+      );
+    }
+    if (!this.syncing && !this.offlineReport) void this.loadOfflineData();
+  }
+
+  private handleSearchKey(str: string | undefined, key: Key) {
+    const name = key.name ?? '';
+    if (name === 'escape') {
+      this.closeSearch();
+      return;
+    }
+    if (name === 'return' || name === 'enter') {
+      const result = this.search.results[this.search.selected];
+      if (!result) return;
+      this.closeSearch();
+      this.playResult(result);
+      return;
+    }
+    if (name === 'up') {
+      this.search.selected = Math.max(0, this.search.selected - 1);
+      return;
+    }
+    if (name === 'down') {
+      if (this.search.results.length) {
+        this.search.selected = Math.min(this.search.results.length - 1, this.search.selected + 1);
+      }
+      return;
+    }
+    if (name === 'backspace') {
+      this.search.query = [...this.search.query].slice(0, -1).join('');
+      this.afterQueryEdit();
+      return;
+    }
+    if (key.ctrl && name === 'u') {
+      this.search.query = '';
+      this.afterQueryEdit();
+      return;
+    }
+    if (key.ctrl || key.meta) return;
+    const ch = key.sequence ?? str ?? '';
+    if (!ch || ch < ' ' || ch === '\x7f' || [...ch].length !== 1) return;
+    this.search.query += ch;
+    this.afterQueryEdit();
+  }
+
+  private afterQueryEdit() {
+    this.search.seq++;
+    if (!this.search.query.trim()) {
+      this.search.results = [];
+      this.search.selected = 0;
+      this.search.loading = false;
+      this.search.error = null;
+      this.search.due = 0;
+      return;
+    }
+    this.search.selected = 0;
+    this.search.loading = true;
+    this.search.error = null;
+    this.search.due = Date.now() + 250;
+  }
+
+  private async runSearch() {
+    const query = this.search.query.trim();
+    const seq = ++this.search.seq;
+    if (!query) {
+      this.search.results = [];
+      this.search.loading = false;
+      this.search.error = null;
+      return;
+    }
+    this.search.loading = true;
+    this.search.error = null;
+
+    const local = localResults(
+      { downloads: this.offlineReport, albums: this.libAlbums, playlists: this.libPlaylists },
+      query,
+      this.offline,
+    );
+
+    let catalog: SearchResult[] = [];
+    if (!this.offline) {
+      const [songs, albums, playlists] = await Promise.allSettled([
+        searchSongs(query, 12),
+        searchAlbums(query, 12),
+        searchPlaylists(query, 12),
+      ]);
+      catalog = catalogResults(
+        songs.status === 'fulfilled' ? songs.value : [],
+        albums.status === 'fulfilled' ? albums.value : [],
+        playlists.status === 'fulfilled' ? playlists.value : [],
+      );
+      if (!catalog.length) {
+        const failed = [songs, albums, playlists].find((r) => r.status === 'rejected');
+        if (failed?.status === 'rejected') {
+          this.search.error =
+            failed.reason instanceof Error ? failed.reason.message : String(failed.reason);
+        }
+      }
+    }
+    if (seq !== this.search.seq) return;
+
+    const results = mergeAndRank([...catalog, ...local], query);
+    const sameQuery = this.search.ranQuery === query;
+    this.search.results = results;
+    this.search.ranQuery = query;
+    this.search.selected = sameQuery
+      ? Math.max(0, Math.min(this.search.selected, results.length - 1))
+      : 0;
+    this.search.loading = false;
+  }
+
+  private playResult(result: SearchResult) {
+    if (this.offline && !result.downloaded) {
+      this.setStatus(`offline: ${result.title} is not downloaded`, 'alert');
+      return;
+    }
+
+    // Preserve what is already queued: insert the selection after the current
+    // item, then skip to it. With an empty queue there is nothing to keep.
+    if (this.items.length > 0) {
+      void this.action(`playing ${result.title}`, async () => {
+        if (!(await this.queueAfterCurrent(result))) {
+          throw new Error(`could not queue "${result.title}" after the current track`);
+        }
+        await this.client.next();
+        this.follow = true;
+      });
+      return;
+    }
+
+    void this.action(`playing ${result.title}`, async () => {
+      await this.playDirect(result);
+      this.follow = true;
+    });
+  }
+
+  private async playDirect(result: SearchResult): Promise<void> {
+    if (result.kind === 'song') {
+      if (!result.videoId) throw new Error(`no video id for "${result.title}"`);
+      await this.client.playVideo(result.videoId);
+      return;
+    }
+    const playlistId =
+      result.playlistId ??
+      (result.browseId ? await albumPlaylistId(result.browseId) : undefined);
+    if (!playlistId) throw new Error(`no playlist id for "${result.title}"`);
+    await this.client.playPlaylist(playlistId);
+  }
+
+  /** Search for the result and use the app's "Play next" queue action. */
+  private async queueAfterCurrent(result: SearchResult): Promise<boolean> {
+    const byline = primaryByline(result.byline);
+
+    // Albums and playlists have their own page with an unambiguous menu.
+    if (result.kind !== 'song') {
+      const browseId =
+        result.kind === 'album'
+          ? (result.browseId ?? (result.playlistId ? `VL${result.playlistId}` : undefined))
+          : result.playlistId
+            ? `VL${result.playlistId}`
+            : result.browseId;
+      if (browseId && (await this.client.playNextPage(result.title, byline, browseId)).added) {
+        return true;
+      }
+    }
+
+    const query = [result.title, byline].filter(Boolean).join(' ');
+    if (!(await this.client.searchPage(query))) return false;
+
+    const match = { title: result.title, artist: byline, kind: result.kind };
+    const selectors =
+      result.kind === 'song'
+        ? ['ytmusic-responsive-list-item-renderer', 'ytmusic-two-row-item-renderer']
+        : ['ytmusic-two-row-item-renderer', 'ytmusic-responsive-list-item-renderer'];
+    for (const selector of selectors) {
+      const res = await this.client.playNextRow(selector, match);
+      if (res.added) return true;
+    }
+    return false;
+  }
+
   private handleKey(str: string | undefined, key: Key | undefined) {
     if (!key) return;
     if (key.ctrl && key.name === 'c') {
       this.stop();
       return;
     }
+    if (this.search.open) {
+      this.handleSearchKey(str, key);
+      return;
+    }
     const name = key.name ?? str ?? '';
     if (name === 'q') {
       this.stop();
+      return;
+    }
+    if (name === '/' || str === '/') {
+      this.openSearch();
       return;
     }
     if (this.busy) return;
@@ -299,10 +937,10 @@ export class Tui {
         void this.action(p?.playing ? 'paused' : 'playing', () => this.client.toggle());
         break;
       case 'n':
-        void this.action('next track', () => this.client.next());
+        this.step(1);
         break;
       case 'p':
-        void this.action('previous track', () => this.client.previous());
+        this.step(-1);
         break;
       case 'left':
         void this.seekBy(-5);
@@ -335,12 +973,22 @@ export class Tui {
       case 'return': {
         const item = this.items[this.selected];
         if (!item) break;
+        if (this.offline && !this.downloaded(item.videoId)) {
+          this.setStatus(`offline: ${item.title} is not downloaded`, 'alert');
+          break;
+        }
         void this.action(`playing ${item.title}`, async () => {
           await jumpToQueueItem(this.client.tab, item.index);
           this.follow = true;
         });
         break;
       }
+      case 'o':
+        this.toggleOffline();
+        break;
+      case 'v':
+        this.setStatus(`visualizer: ${this.scene.cycleMode()}`, 'ok');
+        break;
       default:
         break;
     }
@@ -406,6 +1054,8 @@ export class Tui {
     const parts = (p?.byline ?? '').split(' • ');
     const meta = [parts[0], parts[1]].filter(Boolean).join(' · ');
     const badges: string[] = [];
+    if (this.syncing) badges.push(this.syncBlocking ? 'SYNCING' : 'CHECKING');
+    if (this.offline) badges.push('OFFLINE');
     if (p?.shuffle && !/off/i.test(p.shuffle) && p.shuffle !== 'Shuffle') badges.push('SHUF');
     if (p?.repeat && /all|one/i.test(p.repeat)) badges.push(p.repeat.includes('one') ? 'REP1' : 'REP ALL');
     if (p?.muted) badges.push('MUTED');
@@ -440,7 +1090,12 @@ export class Tui {
   private drawBanner(row: number) {
     let msg: string | null = null;
     let color: string = THEME.alert;
-    if (this.error) {
+    if (this.syncing) {
+      msg = this.syncBlocking
+        ? '↻ syncing downloads in the background'
+        : '↻ checking Chrome for new downloads';
+      color = THEME.amberDim;
+    } else if (this.error) {
       msg = `! ${this.error}`;
     } else if (this.stalled) {
       msg = '◌ buffering — connection looks slow';
@@ -460,12 +1115,175 @@ export class Tui {
     const qw = wantQueue ? Math.max(26, Math.min(38, Math.round(w * 0.32))) : 0;
     const vizW = wantQueue ? w - qw - 1 : w;
 
-    this.scene.draw(this.canvas, 0, top, vizW, bh);
+    if (this.search.open) this.drawSearch(0, top, vizW, bh);
+    else this.scene.draw(this.canvas, 0, top, vizW, bh);
 
     if (!wantQueue) return;
     const sepX = w - qw - 1;
     this.canvas.vline(sepX, top, bh, '│', fg(THEME.faint, { dim: true }));
     this.drawQueue(sepX + 1, top, qw, bh);
+  }
+
+  private drawSearch(x: number, y: number, w: number, h: number) {
+    if (w < 8 || h < 3) return;
+    const base = '#1b1510';
+    for (let r = 0; r < h; r++) this.canvas.fill(x, y + r, w, ' ', { bg: base });
+
+    const s = this.search;
+    const waitingDownloads = this.offline && !this.offlineReport && !this.offlineError;
+    const busy = s.loading || waitingDownloads;
+
+    const status = this.syncing
+      ? this.syncBlocking
+        ? 'syncing downloads…'
+        : 'checking downloads…'
+      : busy
+        ? 'searching…'
+        : s.query.trim()
+          ? `${s.results.length} result${s.results.length === 1 ? '' : 's'}`
+          : '';
+    const statusW = status ? textWidth(status) + 1 : 0;
+
+    const chars = [...s.query];
+    const room = Math.max(4, w - 4 - statusW);
+    while (chars.length && textWidth(chars.join('')) > room) chars.shift();
+    const shown = chars.join('');
+
+    this.canvas.text(x + 1, y, '/', fg(THEME.amber, { bold: true, bg: base }));
+    this.canvas.text(x + 3, y, shown, { fg: THEME.text, bg: base });
+    const cursorX = x + 3 + textWidth(shown);
+    if (cursorX < x + w - 1) {
+      this.canvas.text(cursorX, y, '▌', fg(THEME.amberBright, { bg: base }));
+    }
+    if (status) {
+      this.canvas.text(x + w - statusW, y, status, fg(THEME.faint, { bg: base }));
+    }
+
+    const hint = s.error
+      ? `! ${s.error}`
+      : this.offline && this.offlineError
+        ? `! ${this.offlineError}`
+        : this.offline
+          ? 'offline — downloads only · ↑↓ choose · enter play · esc close'
+          : 'catalog + your library + downloads · ↑↓ choose · enter play · esc close';
+    this.canvas.text(
+      x + 1,
+      y + 1,
+      truncate(hint, w - 2),
+      s.error || (this.offline && this.offlineError)
+        ? fg(THEME.alert, { bg: base })
+        : fg(THEME.faint, { bg: base, dim: true }),
+    );
+
+    const rows = h - 2;
+    if (rows < 1) return;
+
+    if (!s.query.trim()) {
+      this.canvas.text(
+        x + 1,
+        y + 2,
+        truncate('Type to search songs, albums and playlists.', w - 2),
+        fg(THEME.muted, { bg: base }),
+      );
+      if (rows > 1) {
+        this.canvas.text(
+          x + 1,
+          y + 3,
+          truncate('enter plays right away — albums and playlists start in full.', w - 2),
+          fg(THEME.faint, { bg: base, dim: true }),
+        );
+      }
+      return;
+    }
+
+    if (!s.results.length) {
+      const msg = waitingDownloads
+        ? 'reading downloads…'
+        : busy
+          ? `searching “${s.query.trim()}”…`
+          : `no matches for “${s.query.trim()}”`;
+      this.canvas.text(
+        x + 1,
+        y + 2,
+        truncate(msg, w - 2),
+        fg(busy ? THEME.muted : THEME.faint, { bg: base }),
+      );
+      return;
+    }
+
+    const half = Math.floor(rows / 2);
+    const maxTop = Math.max(0, s.results.length - rows);
+    const top = Math.max(0, Math.min(maxTop, s.selected - half));
+    const compact = w < 56;
+
+    for (let r = 0; r < rows; r++) {
+      const item = s.results[top + r];
+      if (!item) break;
+      const rowY = y + 2 + r;
+      const isSel = top + r === s.selected;
+      const rowBg = isSel ? '#33281c' : base;
+      if (isSel) this.canvas.fill(x, rowY, w, ' ', { bg: rowBg });
+
+      this.canvas.text(
+        x,
+        rowY,
+        isSel ? '▸' : ' ',
+        fg(isSel ? THEME.amberBright : THEME.faint, { bg: rowBg }),
+      );
+
+      const tag = item.kind === 'song' ? 'SONG' : item.kind === 'album' ? 'ALBUM' : 'PLAYLIST';
+      const tagColor = item.kind === 'song' ? THEME.amber : item.kind === 'album' ? THEME.violet : THEME.ok;
+      const tagText = compact ? tag[0] : tag.padEnd(8);
+      this.canvas.text(
+        x + 2,
+        rowY,
+        tagText,
+        fg(tagColor, { bg: rowBg, bold: isSel, dim: !isSel }),
+      );
+
+      const left = x + 2 + textWidth(tagText) + 1;
+      // Reserve the floppy's columns on every row so titles stay aligned.
+      const badgeW = 3;
+      const titleX = left + badgeW;
+      const source = item.library ? 'LIB' : '';
+      const meta = [source, item.meta].filter(Boolean).join('  ');
+      const metaW = meta ? textWidth(meta) + 1 : 1;
+      const rightX = x + w - metaW;
+      const titleMax = Math.max(4, rightX - titleX - 1);
+      const title = truncate(item.title, titleMax);
+      if (item.downloaded) {
+        this.canvas.text(left, rowY, '💾', fg(THEME.ok, { bg: rowBg }));
+      }
+      this.canvas.text(titleX, rowY, title, {
+        fg: THEME.text,
+        bg: rowBg,
+        bold: isSel,
+      });
+
+      const used = titleX + textWidth(title);
+      const bylineRoom = rightX - used - 3;
+      if (bylineRoom > 3) {
+        this.canvas.text(used, rowY, ' · ', fg(THEME.faint, { bg: rowBg }));
+        this.canvas.text(
+          used + 3,
+          rowY,
+          truncate(item.byline, bylineRoom),
+          fg(THEME.muted, { bg: rowBg, dim: !isSel }),
+        );
+      }
+
+      if (meta) {
+        this.canvas.text(
+          rightX,
+          rowY,
+          meta,
+          fg(item.library ? THEME.violet : THEME.faint, {
+            bg: rowBg,
+            dim: !isSel,
+          }),
+        );
+      }
+    }
   }
 
   private drawQueue(x: number, y: number, w: number, h: number) {
@@ -488,7 +1306,12 @@ export class Tui {
       const rowY = y + 1 + r;
       const isSel = i === this.selected;
       const isCur = item.current;
-      const base = isCur ? fg(THEME.amber, { bold: true }) : fg(THEME.muted);
+      const missing = this.offline && this.offlineTracks !== null && !this.downloaded(item.videoId);
+      const base = missing
+        ? fg(THEME.faint, { dim: true })
+        : isCur
+          ? fg(THEME.amber, { bold: true })
+          : fg(THEME.muted);
       const style: Style = isSel ? { ...base, bg: '#33281c' } : base;
 
       const marker = isCur ? '▶' : ' ';
@@ -506,20 +1329,28 @@ export class Tui {
   private drawFooter() {
     const y = this.h - 1;
     const w = this.w;
-    let left = w >= 110 ? keys : w >= 90 ? keysMedium : keysShort;
+    let left = w >= 120 ? keys : w >= 85 ? keysMedium : keysShort;
     let right = '';
 
     if (Date.now() < this.statusUntil && this.status) {
       right = this.status;
       const room = Math.max(0, w - right.length - 4);
       left = truncate(left, room);
+    } else if (this.syncing) {
+      right = this.syncBlocking ? 'syncing downloads…' : 'checking downloads…';
     } else if (this.busy) {
       right = 'working…';
     }
 
     this.canvas.text(1, y, left, fg(THEME.faint, { dim: true }));
     if (right) {
-      const color = this.tone === 'alert' ? THEME.alert : this.tone === 'ok' ? THEME.ok : THEME.muted;
+      const color = this.syncing
+        ? THEME.amberDim
+        : this.tone === 'alert'
+          ? THEME.alert
+          : this.tone === 'ok'
+            ? THEME.ok
+            : THEME.muted;
       this.canvas.text(w - right.length - 1, y, right, fg(color));
     }
   }

@@ -43,7 +43,9 @@ ytm unlike
 ytm seek 1:30             # also: 90, +15, -15, 50%
 ytm shuffle on|off
 ytm repeat off|all|one
-ytm tui                   # full-screen player + live audio visualizer (needs a TTY)
+ytm tui                   # full-screen player + visualizer (auto-syncs Chrome downloads)
+ytm sync                  # import Chrome's downloads into the headless player
+ytm sync --auto           # only if Chrome has new downloads
 ```
 
 Inspect:
@@ -137,7 +139,12 @@ command fails and names the profile that does have them.
 
 - "Play X" → `ytm play "X"`. If the user means an album, use `--album`.
 - "Open a player in the terminal" / "show a visualizer" → `ytm tui` (interactive;
-  only in a real terminal). Keys: space, n/p, ←/→, l, s, r, j/k, enter, q.
+  only in a real terminal). Keys: space, n/p, ←/→, l, s, r, j/k, enter, `/`
+  (search), o (offline), q.
+- "Search while the TUI is open" → press `/`: live results over the catalog,
+  library and downloads; enter queues the selection after the current item and
+  starts it (albums/playlists in full) without replacing the queue, esc closes.
+  Offline mode limits it to downloaded rows, and results never download.
 - "Play my <album>" → prefer `ytm album play` (library, not catalog search).
 - "What's playing?" → `ytm now`.
 - "Download all missing albums" → `ytm download missing --dry-run` first, report
@@ -146,7 +153,11 @@ command fails and names the profile that does have them.
   per device/profile; the default
   `--source auto` reads the player profile when it can and otherwise reads your
   Chrome profile directly (no AppleScript/sign-in needed). `--ids` returns
-  stored IDs; titles need the player or `--tab`.
+  stored IDs; titles come from the player's downloads views.
+- "My Chrome downloads are missing from the CLI/TUI" → YouTube Music keeps
+  downloads per browser profile. The TUI runs `ytm sync --auto` in the background
+  at startup (CHECKING/SYNCING badge); run `ytm sync` manually to import now.
+  `--tab` needs JavaScript from Apple Events, which recent Chrome refuses.
 - For a specific album's download state, use `ytm album state`.
 - "Play offline" / "only my downloads" → add `--offline` (or `YTM_OFFLINE=1`);
   it filters search and library reads and refuses anything not downloaded. Do

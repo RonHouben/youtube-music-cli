@@ -2,11 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Canvas } from './tui/canvas.js';
 import { Dots } from './tui/braille.js';
+import { BrailleArt, gridFromPixels } from './tui/art.js';
+import { createMouseFilter } from './tui/mouse.js';
 import { Visualizer } from './tui/scene.js';
+import { nextDownloaded } from './tui/app.js';
 import {
   detectColorMode,
   lerpHex,
+  parseHex,
   stripAnsi,
+  stylePrefix,
   textWidth,
   truncate,
   rgbTo256,
@@ -72,6 +77,21 @@ test('colour downgrade never returns out-of-range indexes', () => {
   assert.equal(lerpHex('#000000', '#ffffff', 1), '#ffffff');
 });
 
+test('style prefixes reset a previous background before the next run', () => {
+  const withBg = stylePrefix({ fg: '#ffffff', bg: '#ff0000' }, 'truecolor');
+  const noBg = stylePrefix({ fg: '#ffffff' }, 'truecolor');
+  assert.ok(withBg.startsWith('\x1b[0;'));
+  assert.ok(noBg.startsWith('\x1b[0;'));
+  assert.ok(!noBg.includes('48;'));
+
+  const cv = new Canvas(2, 1);
+  cv.set(0, 0, 'a', { fg: '#ffffff', bg: '#ff0000' });
+  cv.set(1, 0, 'b', { fg: '#ffffff' });
+  const row = cv.render(null, 'truecolor').data;
+  assert.ok(row.includes(`${withBg}a`));
+  assert.ok(row.includes(`${noBg}b`));
+});
+
 test('text helpers measure and trim by display width', () => {
   assert.equal(textWidth('abc'), 3);
   assert.equal(textWidth('音a'), 3);
@@ -87,8 +107,8 @@ test('visualizer stays finite and paints idle and reactive frames', () => {
 
   const idle = new Canvas(40, 12);
   scene.draw(idle, 0, 0, 40, 12);
-  const painted = idle.cells.filter((c) => c.ch !== ' ').length;
-  assert.ok(painted > 0, 'the record draws even without audio');
+  const idlePainted = idle.cells.filter((c) => c.ch !== ' ').length;
+  assert.ok(idlePainted > 0, 'the artwork draws even without audio');
 
   const freq = new Array(128).fill(0).map((_, i) => Math.max(0, 220 - i * 2));
   for (let i = 0; i < 30; i++) scene.update(0.05, freq, true);
@@ -99,6 +119,154 @@ test('visualizer stays finite and paints idle and reactive frames', () => {
 
   const live = new Canvas(60, 16);
   scene.draw(live, 0, 0, 60, 16);
-  const bars = live.cells.filter((c) => c.ch === '█').length;
-  assert.ok(bars > 0, 'spectrum bars appear with audio');
+  const livePainted = live.cells.filter((c) => c.ch !== ' ').length;
+  assert.ok(livePainted > 0, 'the artwork paints with audio');
+});
+
+test('pixel grids become coloured art cells', () => {
+  const grid = gridFromPixels({
+    cols: 2,
+    rows: 1,
+    chars: '# ',
+    colors: [0xff8000, 0],
+  });
+  assert.equal(grid.cells[0].ch, '#');
+  assert.equal(grid.cells[0].fg, '#ff8000');
+  assert.equal(grid.cells[1].ch, ' ');
+});
+
+test('braille renderer packs dots and uses the lit colour', () => {
+  const art = new BrailleArt();
+  art.setGrid({
+    cols: 2,
+    rows: 1,
+    cells: [
+      { ch: '#', fg: '#ffffff' },
+      { ch: '#', fg: '#ffffff' },
+    ],
+  });
+  const cv = new Canvas(2, 1);
+  art.draw(cv, 0, 0, 2, 1);
+  assert.equal(cv.cells[0].ch, '⣿');
+  assert.equal(cv.cells[0].style?.fg, '#ffffff');
+  assert.equal(cv.cells[0].style?.bg, undefined);
+  assert.deepEqual(art.averageColor()?.map(Math.round), [255, 255, 255]);
+});
+
+test('mouse scatter pushes visualizer voxels above the band', () => {
+  const scene = new Visualizer();
+  const freq = new Array(128).fill(200);
+  for (let i = 0; i < 20; i++) scene.update(0.05, freq, true);
+
+  const h = 24;
+  const bandH = Math.max(3, Math.min(12, Math.round(h * 0.3), h - 1));
+  const bandTop = h - bandH;
+  const before = new Canvas(60, h);
+  scene.draw(before, 0, 0, 60, h);
+
+  scene.setPointer(30, bandTop + 1);
+  for (let i = 0; i < 8; i++) {
+    scene.update(0.05, freq, true);
+    scene.draw(new Canvas(60, h), 0, 0, 60, h);
+  }
+  const after = new Canvas(60, h);
+  scene.draw(after, 0, 0, 60, h);
+
+  let changedAbove = 0;
+  for (let y = 0; y < bandTop; y++) {
+    for (let x = 0; x < 60; x++) {
+      const a = before.cells[y * 60 + x];
+      const b = after.cells[y * 60 + x];
+      if (a.ch !== b.ch || a.style?.fg !== b.style?.fg) changedAbove++;
+    }
+  }
+  assert.ok(changedAbove > 0, 'scattered voxels should reach above the band');
+});
+
+test('visualizer cycles audio styles and reacts to the pointer', () => {
+  const scene = new Visualizer();
+  const freq = new Array(128).fill(0).map((_, i) => Math.max(0, 140 - i));
+  for (let i = 0; i < 20; i++) scene.update(0.05, freq, true);
+
+  const render = () => {
+    const cv = new Canvas(60, 24);
+    scene.draw(cv, 0, 0, 60, 24);
+    return cv.render(null, 'none').lines.join('\n');
+  };
+
+  const names = new Set<string>();
+  for (let i = 0; i < 3; i++) {
+    names.add(scene.cycleMode());
+    scene.update(0.05, freq, true);
+    assert.ok(render().length > 0);
+  }
+  assert.equal(names.size, 3);
+
+  const before = render();
+  scene.setPointer(30, 22);
+  const after = render();
+  assert.notEqual(after, before);
+});
+
+test('visualizer palette contrasts with the artwork average', () => {
+  const scene = new Visualizer();
+  scene.setGrid({
+    cols: 2,
+    rows: 1,
+    cells: [
+      { ch: '#', fg: '#0000ff' },
+      { ch: '#', fg: '#0000ff' },
+    ],
+  });
+  const freq = new Array(128).fill(200);
+  for (let i = 0; i < 20; i++) scene.update(0.05, freq, true);
+
+  const cv = new Canvas(20, 20);
+  scene.draw(cv, 0, 0, 20, 20);
+
+  let warm = 0;
+  let cool = 0;
+  for (const cell of cv.cells) {
+    if (!cell.style?.fg || !/^[█▁▂▃▄▅▆▇▔]$/.test(cell.ch)) continue;
+    const [r, , b] = parseHex(cell.style.fg);
+    if (r > b) warm++;
+    else cool++;
+  }
+  assert.ok(warm > 0, 'bars should use the contrast palette');
+  assert.ok(warm > cool, 'blue artwork should get a warm visualizer palette');
+});
+
+test('mouse filter strips SGR reports and leaves keys alone', () => {
+  const events: Array<{ x: number; y: number; motion: boolean; release: boolean }> = [];
+  const filter = createMouseFilter((event) => events.push(event));
+
+  assert.equal(filter('a\x1b[<35;12;7Mbc'), 'abc');
+  assert.deepEqual(events[0], { x: 11, y: 6, motion: true, release: false });
+
+  assert.equal(filter('\x1b['), '');
+  assert.equal(filter('<0;13;8'), '');
+  assert.equal(filter('M'), '');
+  assert.deepEqual(events[1], { x: 12, y: 7, motion: false, release: false });
+
+  assert.equal(filter('\x1b'), '\x1b');
+
+  assert.equal(filter('\x1b[<0;13;8m'), '');
+  assert.deepEqual(events[2], { x: 12, y: 7, motion: false, release: true });
+
+  assert.equal(filter('\x1b[A'), '\x1b[A');
+
+  const music = Buffer.from('🎵', 'utf8');
+  assert.equal(filter(music.subarray(0, 2)), '');
+  assert.equal(filter(music.subarray(2)), '🎵');
+});
+
+test('offline skipping lands on the next downloaded queue row', () => {
+  const items = [{ videoId: 'a' }, { videoId: null }, { videoId: 'b' }, { videoId: 'c' }];
+  const has = (id: string | null) => id === 'b' || id === 'c';
+  assert.equal(nextDownloaded(items, 0, 1, has), 2);
+  assert.equal(nextDownloaded(items, 2, 1, has), 3);
+  assert.equal(nextDownloaded(items, 3, -1, has), 2);
+  assert.equal(nextDownloaded(items, 3, 1, has), null);
+  assert.equal(nextDownloaded(items, 0, -1, has), null);
+  assert.equal(nextDownloaded(items, 0, 1, () => false), null);
 });

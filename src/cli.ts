@@ -37,6 +37,7 @@ import {
 } from './hid.js';
 import { parseSeek } from './time.js';
 import { listOffline, loadOfflineIndex, normTitle, reportJson, type OfflineIndex } from './offline.js';
+import { syncChromeDownloads } from './sync.js';
 import { runTui } from './tui/app.js';
 
 function backendFromArgv(): Backend {
@@ -206,13 +207,20 @@ program
 
 program
   .command('tui')
-  .description('full-screen player with a live audio visualizer')
+  .description('full-screen player with braille artwork and a live audio visualizer')
   .option('--fps <n>', 'frames per second', '12')
   .option('--no-queue', 'hide the queue pane')
-  .action(async (opts: { fps: string; queue: boolean }) => {
+  .option('--sync', "force a Chrome download import in the background")
+  .option('--no-sync', "don't check for or import Chrome downloads")
+  .action(async (opts: { fps: string; queue: boolean; sync?: boolean }) => {
     try {
       const fps = Number(opts.fps);
-      await runTui(client, { fps: Number.isFinite(fps) ? fps : 12, showQueue: opts.queue });
+      await runTui(client, {
+        fps: Number.isFinite(fps) ? fps : 12,
+        showQueue: opts.queue,
+        offline: offlineMode(),
+        sync: opts.sync,
+      });
     } catch (e) {
       fail(e);
     }
@@ -855,6 +863,24 @@ program
     },
   );
 
+program
+  .command('sync')
+  .description("copy YouTube Music downloads from your Chrome profile into the player")
+  .option('--auto', 'only sync when Chrome has downloads the player does not')
+  .action(async (opts: { auto?: boolean }) => {
+    try {
+      const res = await syncChromeDownloads({ check: opts.auto });
+      out(
+        res,
+        res.upToDate
+          ? 'downloads are already up to date'
+          : `synced ${res.tracks} downloaded track${res.tracks === 1 ? '' : 's'} and ${res.albums} album${res.albums === 1 ? '' : 's'} from Chrome`,
+      );
+    } catch (e) {
+      fail(e);
+    }
+  });
+
 // ---------------------------------------------------------------- browser
 const browser = program.command('browser').description('headless player lifecycle');
 browser
@@ -955,6 +981,12 @@ program
       report.api = { error: e instanceof Error ? e.message : String(e) };
     }
     if (client.backend === 'tab' || (report.player as { running?: boolean })?.running) {
+      try {
+        const idx = await loadOfflineIndex(client);
+        report.downloads = { albums: idx.albums.size, tracks: idx.tracks.size };
+      } catch (e) {
+        report.downloads = { error: e instanceof Error ? e.message : String(e) };
+      }
       try {
         report.playback = await client.nowPlaying();
       } catch (e) {

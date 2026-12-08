@@ -106,6 +106,11 @@ function colorCode(hex: string, bg: boolean, mode: ColorMode): string {
 
 const cache = new Map<string, string>();
 
+/** Drop cached escape sequences, e.g. when a whole new artwork palette arrives. */
+export function clearStyleCache() {
+  cache.clear();
+}
+
 export function styleKey(s: Style | null): string {
   if (!s) return '';
   return `${s.fg ?? ''}|${s.bg ?? ''}|${s.bold ? 1 : 0}${s.dim ? 1 : 0}${s.italic ? 1 : 0}${s.inverse ? 1 : 0}`;
@@ -117,7 +122,7 @@ export function stylePrefix(style: Style | null, mode: ColorMode): string {
   const key = `${mode}:${styleKey(style)}`;
   const hit = cache.get(key);
   if (hit !== undefined) return hit;
-  const parts: string[] = [];
+  const parts: string[] = ['0'];
   if (style.bold) parts.push('1');
   if (style.dim) parts.push('2');
   if (style.italic) parts.push('3');

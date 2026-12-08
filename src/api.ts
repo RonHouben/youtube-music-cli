@@ -144,15 +144,57 @@ export async function searchAlbums(query: string, limit = 10): Promise<AlbumRef[
   }));
 }
 
-export async function albumTracks(albumId: string): Promise<SongRef[]> {
+export async function searchPlaylists(query: string, limit = 10): Promise<PlaylistRef[]> {
   const yt = await scraper();
-  const album: any = await yt.getAlbum(albumId);
-  return (album.songs ?? []).map((s: any) => ({
-    title: s.name ?? '',
-    artist: (s.artist?.name ?? album.artist?.name) ?? '',
-    videoId: s.videoId,
-    duration: s.duration ? String(s.duration) : undefined,
+  const playlists: any[] = await yt.searchPlaylists(query);
+  return playlists.slice(0, limit).map((p) => ({
+    title: p.name ?? '',
+    playlistId: String(p.playlistId ?? '').replace(/^VL/, ''),
+    subtitle: p.artist?.name ?? undefined,
   }));
+}
+
+export interface AlbumDetails extends AlbumRef {
+  playlistId?: string;
+  tracks: SongRef[];
+}
+
+export async function albumDetails(browseId: string): Promise<AlbumDetails> {
+  const yt = await scraper();
+  const album: any = await yt.getAlbum(browseId);
+  return {
+    title: album.name ?? '',
+    artist: album.artist?.name ?? '',
+    year: album.year ? String(album.year) : undefined,
+    browseId,
+    playlistId: album.playlistId ? String(album.playlistId) : undefined,
+    tracks: (album.songs ?? []).map((s: any) => ({
+      title: s.name ?? '',
+      artist: (s.artist?.name ?? album.artist?.name) ?? '',
+      videoId: s.videoId,
+      duration: s.duration ? String(s.duration) : undefined,
+    })),
+  };
+}
+
+export async function songById(videoId: string): Promise<SongRef | undefined> {
+  const yt = await scraper();
+  try {
+    const s: any = await yt.getSong(videoId);
+    if (!s?.name) return undefined;
+    return {
+      title: s.name,
+      artist: s.artist?.name ?? '',
+      videoId,
+      duration: s.duration ? String(s.duration) : undefined,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export async function albumTracks(albumId: string): Promise<SongRef[]> {
+  return (await albumDetails(albumId)).tracks;
 }
 
 export async function libraryPlaylists(): Promise<PlaylistRef[]> {

@@ -98,7 +98,7 @@ ytm pause | resume | toggle
 ytm stop                       # stop playback and rewind to the start
 ytm next | prev
 ytm now
-ytm tui                        # full-screen player with a live audio visualizer
+ytm tui                        # full-screen player with braille art + audio visualizer
 ytm like | unlike
 ytm shuffle [on|off]
 ytm repeat off|all|one
@@ -149,16 +149,32 @@ Errors follow the same rule: exit code 1 plus `{ "error": "…" }` on stderr
 ## TUI
 
 `ytm tui` takes over the terminal with a full-screen player: the current track
-and progress across the top, the player queue down the right, and an animated
-stage in the middle — a spinning record, a spectrum fed by the real audio, and
-drifting smoke and notes. Colour follows `COLORTERM`/`TERM` (truecolor, 256 or
-16 colours; `NO_COLOR` disables it).
+and progress across the top, the player queue down the right, and a stage in the
+middle — the current cover art rendered as static coloured braille dots, with a
+live audio visualizer drawn directly over the lower part of the artwork. There
+is no separate background panel, so the cover shows through the gaps. Press `v`
+to cycle the three styles: spectrum bars, mirrored bars and audio dots. The
+visualizer's palette is chosen for high contrast against the cover's average
+colour. Moving the mouse through it scatters the visualizer's glyph cells and
+they spring back; the artwork underneath stays still. Braille gives the highest
+spatial resolution the terminal cell grid can offer: 2×4 dots per cell, about
+25,000 dot samples in a typical stage. Colour follows `COLORTERM`/`TERM`
+(truecolor, 256 or 16 colours; `NO_COLOR` disables it).
 
 ```bash
 ytm tui                # 12 fps
 ytm tui --fps 20       # smoother
 ytm tui --no-queue     # single-pane layout
+ytm tui --sync         # force a background Chrome download sync
+ytm tui --no-sync      # skip the startup download check
 ```
+
+On startup the TUI checks Chrome's download store in the background (`ytm sync
+--auto`) and imports it only when Chrome has something the player does not. The
+UI never waits: a `CHECKING` / `SYNCING` badge, a stage banner and the footer
+show what is happening, the player is left alone while checking, and the TUI
+reconnects after an import finishes. `--sync` forces an import; `--no-sync`
+turns the check off.
 
 | Key | Action |
 | --- | --- |
@@ -169,15 +185,42 @@ ytm tui --no-queue     # single-pane layout
 | `s` / `r` | shuffle / cycle repeat |
 | `j` / `k` | move in the queue |
 | `enter` | play the selected queue item |
+| `/` | search the catalog, your library and downloads |
+| `o` | toggle offline mode (only downloaded tracks) |
+| `v` | cycle the three audio-visualizer styles |
 | `q` | quit |
 
+Press `/` for a live search: results appear as you type, in one relevance-ranked
+list over the stage while the queue stays visible. It covers YouTube Music
+songs, albums and playlists, the albums and playlists in your library, and the
+tracks/releases you have downloaded. Downloaded rows show a `💾` in front of
+the title and library rows a `LIB` tag; duplicates are merged. `↑`/`↓` moves,
+`enter` queues the highlighted row next and starts it (a song starts that track;
+an album or playlist starts in full) without replacing the queue — everything
+that was already queued still plays after the selection. `esc` closes, and
+`ctrl+u` clears the query. Search is
+not a download action — playing a result does not add it to your downloads.
+With offline mode on (`o`), search matches only what is stored on the device.
+Downloaded rows come from the profile the TUI drives; the startup check imports
+new downloads from your Chrome profile into the headless player automatically.
+
 The visualizer reads the page's `<video>` element through a WebAudio analyser
-injected into Chrome, so the spectrum is the actual mix rather than an
-animation. Nothing is logged or uploaded. When the audio element isn't reachable
-(casting to another device, or the tap is blocked) the stage falls back to a
-quiet idle: the record keeps turning, the spectrum sits flat. If the player is
-signed out or the connection stalls, the TUI stays up, keeps the last track on
-screen and shows a banner — it reconnects on its own.
+injected into Chrome, so the foreground motion follows the actual mix rather
+than an animation. The player page samples the current cover art at up to 2000px
+(the image host usually caps it around 1440px) into a detail-preserving 480×240
+grid, which is drawn as static braille artwork. The lower part of the stage is
+the audio visualizer, drawn over the art with a transparent background. `v`
+cycles spectrum bars, mirrored bars and audio dots. Its palette is picked for
+high contrast against the cover's average colour, and the visualizer glyphs are
+actual voxel particles: moving the mouse through them scatters them in every
+direction and they spring back into place. The artwork behind stays still. The
+TUI captures SGR mouse motion while it runs, so hold Shift while dragging if you
+want to select terminal text. When the audio element isn't reachable (casting to
+another device, or the tap is blocked) the visualizer settles into a quiet idle.
+If the player is signed out or the connection stalls, the TUI stays up, keeps
+the last track on screen and shows a banner — it reconnects on its own. When the
+cover cannot be read (offline, CORS or a tab-mode limitation) the stage falls
+back to a generated blue-hour scene.
 
 It needs a real terminal (`isatty`); use `--tab` or the default headless backend
 like any other command.
@@ -202,10 +245,30 @@ ytm downloads --profile "$HOME/Library/Application Support/Google/Chrome/Profile
 ```
 
 Only the LevelDB keys are read, so it works while Chrome is running. Titles and
-artists are opaque in the entity payloads; they come from the app's local
-`FEmusic_offline_*` views when the player is usable (`--tab` with *Allow
-JavaScript from Apple Events*, or a signed-in headless player). Otherwise the
-result lists the stored IDs. Downloads belong to one profile and do not sync.
+artists are resolved from the YouTube Music API — library album details cover
+most downloads, and leftover ids are looked up individually — then cached in
+`~/Library/Application Support/ytm/offline-names.json`. The first run after a
+large import takes a few seconds; later runs reuse the cache. If the API is
+unreachable, the result lists the stored IDs.
+
+Downloads belong to one profile and Google does not sync them between profiles.
+
+To let the headless player use the downloads you already have in Chrome, import
+them:
+
+```bash
+ytm sync                 # clone Chrome's download store into the headless player
+ytm sync --auto          # only when Chrome has downloads the player does not
+ytm tui --sync           # force a background import when the TUI starts
+```
+
+`ytm sync` only reads the Chrome profile. It stops the headless player, replaces
+its YouTube Music IndexedDB and media store with a snapshot of Chrome's, and
+starts it again. On APFS the (multi-GB) media store is cloned, so the import is
+fast and shares disk blocks. Run it again after downloading new music in Chrome;
+the snapshot is not live. Use `--source chrome-profile` to inspect Chrome's
+store without importing it. The import replaces the headless store rather than
+merging, so downloads made only in the headless player are not kept.
 
 ## Offline mode
 
@@ -231,12 +294,19 @@ downloaded entries.
 The index is read from the player being driven, never from another profile: the
 headless player and a Chrome tab (`--tab`) keep separate stores, so offline mode
 fails with a hint when the active player has nothing downloaded but another
-profile does.
+profile does. Run `ytm sync` first to copy Chrome's downloads into the headless
+player.
 
 Without `--offline`, `ytm play` keeps a copy of the track it is about to play
 (`album play` does the same for the album) and reports what the menu said in
 `"download"`: `downloaded`, `already_downloaded`, `menu_failed` or an error
 string. Playback still starts when that best-effort download does not.
+
+The TUI starts in the same mode (`ytm tui --offline`) and `o` toggles it live:
+an `OFFLINE` badge appears, queue rows that are not downloaded dim, `n`/`p` jump
+to the next/previous downloaded track instead of the next queue slot, and
+`enter` refuses a row that is not stored. To read the store the TUI asks the
+player once, so the toggle takes a moment and reports the count it found.
 
 ## Foot pedal (Vidami Blue)
 
@@ -325,6 +395,15 @@ src/
   client.ts          playback + download actions (async, backend-agnostic)
   time.ts            seek/time parsing (unit tested)
   cli.ts             commander entrypoint
+  tui/
+    app.ts           full-screen player: loop, keys, header/queue/search
+    scene.ts         stage: static braille art + three audio visualizers
+    art.ts           braille cover-art renderer + generated fallback
+    mouse.ts         SGR mouse reporting + readline-safe input filter
+    canvas.ts        diffed cell grid
+    braille.ts       2x4 sub-cell drawing
+    term.ts          colour downgrade and text helpers
+    probe.ts         page probes, the WebAudio tap and cover-art sampling
 scripts/             packaging (CLI .pkg with an embedded Node runtime)
 .github/workflows/   CI (build + tests) and release packaging
 skills/youtube-music/SKILL.md   portable agent skill

@@ -121,6 +121,17 @@ end tell`;
 
   async spa(endpoint: unknown, readyJs: string, timeoutMs = 20000): Promise<boolean> {
     this.libraryReady = false;
+    // An event dispatched before the SPA mounts is dropped (the page is still
+    // loading right after a browser start).
+    for (let i = 0; i < 100; i++) {
+      const mounted = await this.tab
+        .js<boolean>(
+          "!!document.querySelector('ytmusic-app') && !!document.querySelector('ytmusic-nav-bar')",
+        )
+        .catch(() => false);
+      if (mounted) break;
+      await sleep(100);
+    }
     try {
       await this.tab.js(
         `(()=>{const a=document.querySelector('ytmusic-app'); if(!a) return false;` +
@@ -686,7 +697,7 @@ end tell`;
    */
   private async openRowMenu(
     rowSelector: string,
-    match: { title?: string; artist?: string } = {},
+    match: { title?: string; artist?: string; kind?: 'song' | 'album' | 'playlist' } = {},
   ): Promise<{ ok: boolean; text?: string }> {
     // Dismiss any menu left over from an earlier action, otherwise clicking
     // the row button toggles a stale popup closed.
@@ -704,13 +715,25 @@ end tell`;
           const rows=[...document.querySelectorAll(${JSON.stringify(rowSelector)})];
           const title=norm(${JSON.stringify(match.title ?? '')});
           const artist=norm(${JSON.stringify(match.artist ?? '')});
+          const kind=${JSON.stringify(match.kind ?? '')};
           const score=(r)=>{
-            const t=norm(r.innerText);
+            const lines=(r.innerText||'').split('\\n').map(norm).filter(Boolean);
+            const rowTitle=lines[0]||'';
+            const meta=lines.slice(1).join(' ');
             let s=0;
-            if(title&&t.includes(title)) s+=2;
-            if(artist&&t.includes(artist)) s+=2;
+            if(title){
+              if(rowTitle===title) s+=6;
+              else if(rowTitle.includes(title)) s+=3;
+              else if(meta.includes(title)) s+=1;
+            }
+            if(artist&&meta.includes(artist)) s+=2;
+            // Prefer the requested kind when a title exists as both a song and
+            // an album/playlist on the same results page.
+            if(kind==='album'&&/\\b(album|ep|single)\\b/.test(meta)) s+=2;
+            if(kind==='playlist'&&/\\bplaylist\\b/.test(meta)) s+=2;
+            if(kind==='song'&&/\\b(song|video)\\b/.test(meta)) s+=1;
             // Official tracks do not carry a view count; fan uploads do.
-            if(!/\\d+[km]? views/.test(t)) s+=1;
+            if(!/\\d+[km]? views/.test(meta)) s+=1;
             return s;
           };
           let idx=-1, best=-1;
@@ -778,6 +801,85 @@ end tell`;
     rowSelector: string,
     match: { title?: string; artist?: string } = {},
   ): Promise<{ added: boolean; row: string | null }> {
+    return this.queueMenuRow(rowSelector, match, 'Add to queue');
+  }
+
+  /**
+   * Insert one row after the current queue item, leaving the rest of the queue
+   * in place. Albums/playlists insert all of their tracks.
+   */
+  async playNextRow(
+    rowSelector: string,
+    match: { title?: string; artist?: string; kind?: 'song' | 'album' | 'playlist' } = {},
+  ): Promise<{ added: boolean; row: string | null }> {
+    return this.queueMenuRow(rowSelector, match, 'Play next');
+  }
+
+  /**
+   * Insert an album/playlist after the current queue item from its own page.
+   * `browseId` is the album browse id, or `VL<playlistId>` for a playlist.
+   */
+  async playNextPage(
+    title: string,
+    artist: string,
+    browseId: string,
+  ): Promise<{ added: boolean; row: string | null }> {
+    const before = await this.queueSize();
+    const needle = title.toLowerCase();
+    const byline = artist.toLowerCase();
+    const ready =
+      `(()=>{const h=document.querySelector('ytmusic-responsive-header-renderer,ytmusic-detail-header-renderer');` +
+      `if(!h) return false; const t=(h.innerText||'').toLowerCase();` +
+      `return t.includes(${JSON.stringify(needle)})` +
+      (byline ? `||t.includes(${JSON.stringify(byline)})` : '') +
+      `;})()`;
+
+    await this.spa({ browseEndpoint: { browseId } }, ready, 15000).catch(() => false);
+    const hasHeader = await this.tab
+      .js<boolean>(
+        "!!document.querySelector('ytmusic-responsive-header-renderer,ytmusic-detail-header-renderer')",
+      )
+      .catch(() => false);
+    if (!hasHeader) return { added: false, row: null };
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const clicked = await this.tab
+        .js<boolean>(
+          `(async()=>{
+            const sleep=(ms)=>new Promise((r)=>setTimeout(r,ms));
+            const h=document.querySelector('ytmusic-responsive-header-renderer,ytmusic-detail-header-renderer');
+            if(!h) return false;
+            const btn=h.querySelector('ytmusic-menu-renderer button[aria-label="Action menu"]')||h.querySelector('ytmusic-menu-renderer button');
+            if(!btn) return false;
+            btn.click();
+            await sleep(500);
+            const popups=[...document.querySelectorAll('ytmusic-menu-popup-renderer')].filter((p)=>p.getBoundingClientRect().width>0);
+            const popup=popups[popups.length-1];
+            if(!popup) return false;
+            const items=[...popup.querySelectorAll('tp-yt-paper-item,ytmusic-menu-service-item-renderer,ytmusic-menu-navigation-item-renderer')];
+            const target=items.find((e)=>(e.innerText||'').trim().toLowerCase().includes('play next'));
+            if(!target) return false;
+            target.click();
+            return true;
+          })()`,
+        )
+        .catch(() => false);
+      if (!clicked) continue;
+
+      for (let i = 0; i < 15; i++) {
+        await sleep(200);
+        if ((await this.queueSize()) > before) return { added: true, row: 'header' };
+      }
+    }
+
+    return { added: false, row: null };
+  }
+
+  private async queueMenuRow(
+    rowSelector: string,
+    match: { title?: string; artist?: string; kind?: 'song' | 'album' | 'playlist' },
+    label: 'Add to queue' | 'Play next',
+  ): Promise<{ added: boolean; row: string | null }> {
     const before = await this.queueSize();
 
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -795,7 +897,7 @@ end tell`;
             const visible=popups.filter((p)=>p.getBoundingClientRect().width>0);
             const popup=visible[visible.length-1]||popups[popups.length-1];
             const items=[...popup.querySelectorAll('tp-yt-paper-item,ytmusic-menu-service-item-renderer,ytmusic-menu-navigation-item-renderer')];
-            const target=items.find((e)=>(e.innerText||'').trim().includes('Add to queue'));
+            const target=items.find((e)=>(e.innerText||'').trim().toLowerCase().includes(${JSON.stringify(label.toLowerCase())}));
             if(!target) return false; target.click(); return true;
           })()`,
         );
@@ -815,11 +917,25 @@ end tell`;
   }
 
   async queueItems(): Promise<
-    Array<{ index: number; title: string; byline: string; length: string | null; current: boolean }>
+    Array<{
+      index: number;
+      title: string;
+      byline: string;
+      length: string | null;
+      current: boolean;
+      videoId: string | null;
+    }>
   > {
     return (
       (await this.tab.js<
-        Array<{ index: number; title: string; byline: string; length: string | null; current: boolean }>
+        Array<{
+          index: number;
+          title: string;
+          byline: string;
+          length: string | null;
+          current: boolean;
+          videoId: string | null;
+        }>
       >(
         `(()=>{
           const app=document.querySelector('ytmusic-app');
@@ -838,7 +954,7 @@ end tell`;
               out.push({index:i,title:text(r.title),
                 byline:text(r.longBylineText||r.shortBylineText),
                 length:r.lengthText?r.lengthText.simpleText:null,
-                current:i===cur});
+                current:i===cur, videoId:r.videoId??null});
             }
           });
           return out;
