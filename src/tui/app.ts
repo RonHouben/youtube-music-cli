@@ -14,6 +14,7 @@ import {
   type PlaylistRef,
 } from '../api.js';
 import { Canvas } from './canvas.js';
+import { loopBadge, timelineCells } from './timeline.js';
 import { THEME, Visualizer } from './scene.js';
 import {
   artPrior,
@@ -1669,6 +1670,8 @@ export class Tui {
     if (this.syncing) badges.push(this.syncBlocking ? 'SYNCING' : 'CHECKING');
     if (p?.shuffle && !/off/i.test(p.shuffle) && p.shuffle !== 'Shuffle') badges.push('SHUF');
     if (p?.repeat && /all|one/i.test(p.repeat)) badges.push(p.repeat.includes('one') ? 'REP1' : 'REP ALL');
+    const loop = loopBadge(p?.loopA ?? null, p?.loopB ?? null, clock);
+    if (loop) badges.push(loop);
     if (p?.muted) badges.push('MUTED');
     if (this.toChromePending > 0) badges.push(`↑ ${this.toChromePending} TO CHROME`);
     if (p && this.tapOff && p.hasVideo && p.playing) badges.push('NO AUDIO TAP');
@@ -1683,20 +1686,43 @@ export class Tui {
   private drawProgress(row: number) {
     const w = this.w;
     const total = this.duration;
-    const ratio = total ? Math.max(0, Math.min(1, this.elapsed / total)) : 0;
     if (!total) {
       this.canvas.hline(0, row, w, '─', fg(THEME.faint, { dim: true }));
       return;
     }
-    const at = Math.min(w - 1, Math.max(0, Math.round(ratio * (w - 1))));
-    for (let x = 0; x < w; x++) {
-      if (x < at) {
-        this.canvas.set(x, row, '━', fg(lerpHex(THEME.ember, THEME.amber, x / Math.max(1, w))));
-      } else if (x > at) {
-        this.canvas.set(x, row, '─', fg(THEME.faint, { dim: true }));
+    const p = this.probe;
+    const cells = timelineCells(w, this.elapsed, total, p?.loopA ?? null, p?.loopB ?? null);
+    const span = Math.max(1, w);
+    cells.forEach((cell, x) => {
+      let style;
+      switch (cell.kind) {
+        case 'played':
+          style = fg(lerpHex(THEME.ember, THEME.amber, x / span));
+          break;
+        case 'loopPlayed':
+          style = fg(lerpHex(THEME.violetDim, THEME.violet, x / span), { bold: true });
+          break;
+        case 'loopRest':
+          style = fg(THEME.violet);
+          break;
+        case 'markA':
+        case 'markB':
+          // A waiting loop (start only) shows a dimmer start marker.
+          style = fg(p?.loopB == null ? THEME.violet : '#d9c8ff', { bold: true });
+          break;
+        case 'head':
+          style = fg(THEME.amberBright, { bold: true });
+          break;
+        case 'headA':
+        case 'headB':
+          // Playhead on a loop marker: the marker's thin bar in the playhead's colour.
+          style = fg(THEME.amberBright, { bold: true });
+          break;
+        default:
+          style = fg(THEME.faint, { dim: true });
       }
-    }
-    this.canvas.set(at, row, '◆', fg(THEME.amberBright, { bold: true }));
+      this.canvas.set(x, row, cell.ch, style);
+    });
   }
 
   private drawBanner(row: number) {

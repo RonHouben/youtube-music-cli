@@ -44,6 +44,9 @@ export interface PlayerProbe {
   networkState: number | null;
   /** Seconds buffered ahead of the play head. */
   buffered: number | null;
+  /** A–B section loop (see src/loop.ts): start, and end once it is set. */
+  loopA: number | null;
+  loopB: number | null;
 }
 
 const PROBE = `(()=>{
@@ -83,6 +86,17 @@ const PROBE = `(()=>{
       if(s.ran&&s.rbuf){s.ran.getByteTimeDomainData(s.rbuf);right=down(s.rbuf)}
     }
   }catch(e){}
+  // The pedal's section loop lives in window.__ytmLoop; ignore one left over
+  // from another track (the watcher clears it on its next tick anyway).
+  let loopA=null,loopB=null;
+  try{
+    const L=window.__ytmLoop;
+    if(L&&L.a!=null){
+      let vid=null;
+      try{vid=document.querySelector('ytmusic-player').getPlayer().getVideoData().video_id}catch(e){}
+      if(!L.vid||!vid||L.vid===vid){loopA=L.a;loopB=L.b}
+    }
+  }catch(e){}
   let buffered=null;
   try{
     if(v&&v.buffered&&v.buffered.length) buffered=Math.max(0,v.buffered.end(v.buffered.length-1)-v.currentTime);
@@ -98,7 +112,7 @@ const PROBE = `(()=>{
     shuffle:label('Shuffle'), repeat:label('Repeat'),
     art:art,
     readyState:v?v.readyState:null, networkState:v?v.networkState:null,
-    buffered, freq
+    buffered, freq, loopA, loopB
   };
 })()`;
 
