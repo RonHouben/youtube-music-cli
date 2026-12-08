@@ -44,6 +44,42 @@ test('scoreMatch ranks exact over prefix, word start, substring and artist', () 
   assert.ok(artist > 0, 'artist matches count');
 });
 
+test('scoreMatch combines tokens across title and artist in any order', () => {
+  const forward = scoreMatch('miles blue', 'Kind Of Blue', 'Miles Davis');
+  const reverse = scoreMatch('blue miles', 'Kind Of Blue', 'Miles Davis');
+  assert.ok(forward > 0);
+  assert.equal(forward, reverse);
+  assert.equal(scoreMatch('miles trumpet', 'Kind Of Blue', 'Miles Davis'), 0);
+});
+
+test('scoreMatch tolerates small typos per token', () => {
+  assert.ok(scoreMatch('mils davs', 'Kind Of Blue', 'Miles Davis') > 0);
+  assert.ok(scoreMatch('miels davsi', 'Kind Of Blue', 'Miles Davis') > 0);
+  assert.ok(scoreMatch('kind of blu', 'Kind Of Blue', 'Miles Davis') > 0);
+  assert.equal(scoreMatch('mils davs trumpet', 'Kind Of Blue', 'Miles Davis'), 0);
+  assert.equal(scoreMatch('zzzz', 'Kind Of Blue', 'Miles Davis'), 0);
+});
+
+test('scoreMatch matches metadata such as a year', () => {
+  assert.ok(scoreMatch('miles 1959', 'Kind Of Blue', 'Miles Davis', '1959') > 0);
+  assert.equal(scoreMatch('miles 1960', 'Kind Of Blue', 'Miles Davis', '1959'), 0);
+});
+
+test('mergeAndRank keeps rows where every query token matches', () => {
+  const rows: SearchResult[] = [
+    { kind: 'album', title: 'Kind Of Blue', byline: 'Miles Davis', meta: '1959', downloaded: false, library: false, score: 0 },
+    { kind: 'album', title: 'Blue', byline: 'Joni Mitchell', meta: '', downloaded: false, library: false, score: 0 },
+  ];
+  assert.deepEqual(
+    mergeAndRank(rows, 'miles blue').map((r) => r.title),
+    ['Kind Of Blue'],
+  );
+  assert.deepEqual(
+    mergeAndRank(rows, 'mils blu').map((r) => r.title),
+    ['Kind Of Blue'],
+  );
+});
+
 test('catalogResults maps songs, albums and playlists', () => {
   const rows = catalogResults(
     [{ title: 'So What', artist: 'Miles Davis', videoId: 'vid-blue', duration: '9:22' }],

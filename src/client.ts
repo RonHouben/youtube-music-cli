@@ -799,7 +799,7 @@ end tell`;
    */
   async queueAddRow(
     rowSelector: string,
-    match: { title?: string; artist?: string } = {},
+    match: { title?: string; artist?: string; kind?: 'song' | 'album' | 'playlist' } = {},
   ): Promise<{ added: boolean; row: string | null }> {
     return this.queueMenuRow(rowSelector, match, 'Add to queue');
   }
@@ -823,6 +823,28 @@ end tell`;
     title: string,
     artist: string,
     browseId: string,
+  ): Promise<{ added: boolean; row: string | null }> {
+    return this.pageMenuRow(title, artist, browseId, 'Play next');
+  }
+
+  /**
+   * Append an album/playlist to the end of the queue from its own page.
+   * `browseId` is the album browse id, or `VL<playlistId>` for a playlist.
+   */
+  async queueAddPage(
+    title: string,
+    artist: string,
+    browseId: string,
+  ): Promise<{ added: boolean; row: string | null }> {
+    return this.pageMenuRow(title, artist, browseId, 'Add to queue');
+  }
+
+  /** Choose a queue action from the header menu of an album/playlist page. */
+  private async pageMenuRow(
+    title: string,
+    artist: string,
+    browseId: string,
+    label: 'Play next' | 'Add to queue',
   ): Promise<{ added: boolean; row: string | null }> {
     const before = await this.queueSize();
     const needle = title.toLowerCase();
@@ -857,7 +879,7 @@ end tell`;
             const popup=popups[popups.length-1];
             if(!popup) return false;
             const items=[...popup.querySelectorAll('tp-yt-paper-item,ytmusic-menu-service-item-renderer,ytmusic-menu-navigation-item-renderer')];
-            const target=items.find((e)=>(e.innerText||'').trim().toLowerCase().includes('play next'));
+            const target=items.find((e)=>(e.innerText||'').trim().toLowerCase().includes(${JSON.stringify(label.toLowerCase())}));
             if(!target) return false;
             target.click();
             return true;

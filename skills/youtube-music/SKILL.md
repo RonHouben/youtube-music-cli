@@ -143,7 +143,9 @@ command fails and names the profile that does have them.
   (search), o (offline), q.
 - "Search while the TUI is open" → press `/`: live results over the catalog,
   library and downloads; enter queues the selection after the current item and
-  starts it (albums/playlists in full) without replacing the queue, esc closes.
+  starts it (albums/playlists in full) without replacing the queue. ↓ focuses
+  the result list, where `q` appends the highlighted row to the end of the queue
+  without changing playback, and ↑ past the top returns to typing; esc closes.
   Offline mode limits it to downloaded rows, and results never download.
 - "Play my <album>" → prefer `ytm album play` (library, not catalog search).
 - "What's playing?" → `ytm now`.

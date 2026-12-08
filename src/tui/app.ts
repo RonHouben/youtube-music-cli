@@ -71,6 +71,8 @@ interface SearchState {
   query: string;
   results: SearchResult[];
   selected: number;
+  /** Where keys go: the query input, or the highlighted result row. */
+  focus: 'input' | 'results';
   loading: boolean;
   error: string | null;
   /** When the debounced search should run (epoch ms, 0 = idle). */
@@ -153,6 +155,7 @@ export class Tui {
     query: '',
     results: [],
     selected: 0,
+    focus: 'input',
     loading: false,
     error: null,
     due: 0,
@@ -704,6 +707,7 @@ export class Tui {
     this.search.query = '';
     this.search.results = [];
     this.search.selected = 0;
+    this.search.focus = 'input';
     this.search.loading = false;
     this.search.error = null;
     this.search.due = 0;
@@ -748,21 +752,32 @@ export class Tui {
       return;
     }
     if (name === 'up') {
-      this.search.selected = Math.max(0, this.search.selected - 1);
+      if (this.search.focus === 'input') return;
+      if (this.search.selected > 0) this.search.selected--;
+      else this.search.focus = 'input';
       return;
     }
     if (name === 'down') {
-      if (this.search.results.length) {
-        this.search.selected = Math.min(this.search.results.length - 1, this.search.selected + 1);
+      if (!this.search.results.length) return;
+      if (this.search.focus === 'input') {
+        this.search.focus = 'results';
+        this.search.selected = Math.min(
+          this.search.selected,
+          this.search.results.length - 1,
+        );
+        return;
       }
+      this.search.selected = Math.min(this.search.results.length - 1, this.search.selected + 1);
       return;
     }
     if (name === 'backspace') {
+      if (this.search.focus !== 'input') return;
       this.search.query = [...this.search.query].slice(0, -1).join('');
       this.afterQueryEdit();
       return;
     }
     if (key.ctrl && name === 'u') {
+      if (this.search.focus !== 'input') return;
       this.search.query = '';
       this.afterQueryEdit();
       return;
@@ -770,11 +785,16 @@ export class Tui {
     if (key.ctrl || key.meta) return;
     const ch = key.sequence ?? str ?? '';
     if (!ch || ch < ' ' || ch === '\x7f' || [...ch].length !== 1) return;
+    if (this.search.focus === 'results') {
+      if (ch === 'q' || ch === 'Q') this.queueSelected();
+      return;
+    }
     this.search.query += ch;
     this.afterQueryEdit();
   }
 
   private afterQueryEdit() {
+    this.search.focus = 'input';
     this.search.seq++;
     if (!this.search.query.trim()) {
       this.search.results = [];
@@ -837,6 +857,7 @@ export class Tui {
     this.search.selected = sameQuery
       ? Math.max(0, Math.min(this.search.selected, results.length - 1))
       : 0;
+    if (!results.length) this.search.focus = 'input';
     this.search.loading = false;
   }
 
@@ -878,18 +899,62 @@ export class Tui {
     await this.client.playPlaylist(playlistId);
   }
 
+  /** Queue the highlighted result without leaving the search overlay. */
+  private queueSelected() {
+    const result = this.search.results[this.search.selected];
+    if (!result) return;
+    void this.action(`queued ${result.title}`, () => this.queueOnly(result));
+  }
+
+  /** Append a result to the end of the queue; current playback keeps going. */
+  private async queueOnly(result: SearchResult): Promise<void> {
+    if (this.offline && !result.downloaded) {
+      throw new Error(`offline: ${result.title} is not downloaded`);
+    }
+    const byline = primaryByline(result.byline);
+
+    // Albums and playlists have their own page with an unambiguous menu.
+    if (result.kind !== 'song') {
+      const browseId = this.browseIdFor(result);
+      if (browseId && (await this.client.queueAddPage(result.title, byline, browseId)).added) {
+        return;
+      }
+    }
+
+    const query = [result.title, byline].filter(Boolean).join(' ');
+    if (!(await this.client.searchPage(query))) {
+      throw new Error(`could not find "${result.title}"`);
+    }
+
+    const match = { title: result.title, artist: byline, kind: result.kind };
+    const selectors =
+      result.kind === 'song'
+        ? ['ytmusic-responsive-list-item-renderer', 'ytmusic-two-row-item-renderer']
+        : ['ytmusic-two-row-item-renderer', 'ytmusic-responsive-list-item-renderer'];
+    for (const selector of selectors) {
+      if ((await this.client.queueAddRow(selector, match)).added) return;
+    }
+    throw new Error(`could not queue "${result.title}"`);
+  }
+
+  /** Browse id for an album or playlist result, ready for a page action. */
+  private browseIdFor(result: SearchResult): string | undefined {
+    if (result.kind === 'album') {
+      return result.browseId ?? (result.playlistId ? `VL${result.playlistId}` : undefined);
+    }
+    if (result.kind === 'playlist') {
+      return result.playlistId ? `VL${result.playlistId}` : result.browseId;
+    }
+    return undefined;
+  }
+
   /** Search for the result and use the app's "Play next" queue action. */
   private async queueAfterCurrent(result: SearchResult): Promise<boolean> {
     const byline = primaryByline(result.byline);
 
     // Albums and playlists have their own page with an unambiguous menu.
     if (result.kind !== 'song') {
-      const browseId =
-        result.kind === 'album'
-          ? (result.browseId ?? (result.playlistId ? `VL${result.playlistId}` : undefined))
-          : result.playlistId
-            ? `VL${result.playlistId}`
-            : result.browseId;
+      const browseId = this.browseIdFor(result);
       if (browseId && (await this.client.playNextPage(result.title, byline, browseId)).added) {
         return true;
       }
@@ -1152,20 +1217,24 @@ export class Tui {
     this.canvas.text(x + 1, y, '/', fg(THEME.amber, { bold: true, bg: base }));
     this.canvas.text(x + 3, y, shown, { fg: THEME.text, bg: base });
     const cursorX = x + 3 + textWidth(shown);
-    if (cursorX < x + w - 1) {
+    if (s.focus === 'input' && cursorX < x + w - 1) {
       this.canvas.text(cursorX, y, '▌', fg(THEME.amberBright, { bg: base }));
     }
     if (status) {
       this.canvas.text(x + w - statusW, y, status, fg(THEME.faint, { bg: base }));
     }
 
+    const choose =
+      s.focus === 'results'
+        ? '↑↓ choose · enter play · q queue · esc close'
+        : '↓ choose · enter play · esc close';
     const hint = s.error
       ? `! ${s.error}`
       : this.offline && this.offlineError
         ? `! ${this.offlineError}`
         : this.offline
-          ? 'offline — downloads only · ↑↓ choose · enter play · esc close'
-          : 'catalog + your library + downloads · ↑↓ choose · enter play · esc close';
+          ? `offline — downloads only · ${choose}`
+          : `catalog + your library + downloads · ${choose}`;
     this.canvas.text(
       x + 1,
       y + 1,
@@ -1189,7 +1258,10 @@ export class Tui {
         this.canvas.text(
           x + 1,
           y + 3,
-          truncate('enter plays right away — albums and playlists start in full.', w - 2),
+          truncate(
+            'enter plays right away — ↓ then q only queues; albums and playlists start in full.',
+            w - 2,
+          ),
           fg(THEME.faint, { bg: base, dim: true }),
         );
       }

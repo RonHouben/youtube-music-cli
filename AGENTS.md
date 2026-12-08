@@ -80,8 +80,10 @@ ytm doctor
 - "search while the TUI is open" → press `/` there: live results over the
   catalog, library and downloads; `enter` queues the selection after the
   current item and starts it (albums/playlists in full) without replacing the
-  queue, `esc` closes. Offline mode limits it to downloaded rows, and it never
-  downloads from the result list.
+  queue. `↓` focuses the result list, where `q` appends the highlighted row to
+  the end of the queue without changing playback, and `↑` past the top returns
+  to typing; `esc` closes. Offline mode limits it to downloaded rows, and it
+  never downloads from the result list.
 - "my Chrome downloads are missing from the CLI/TUI" → YouTube Music keeps
   downloads per browser profile. Run `ytm sync` (or use the TUI, which runs
   `ytm sync --auto` in the background at startup and shows CHECKING/SYNCING) to

@@ -197,11 +197,16 @@ Press `/` for a live search: results appear as you type, in one relevance-ranked
 list over the stage while the queue stays visible. It covers YouTube Music
 songs, albums and playlists, the albums and playlists in your library, and the
 tracks/releases you have downloaded. Downloaded rows show a `💾` in front of
-the title and library rows a `LIB` tag; duplicates are merged. `↑`/`↓` moves,
-`enter` queues the highlighted row next and starts it (a song starts that track;
-an album or playlist starts in full) without replacing the queue — everything
-that was already queued still plays after the selection. `esc` closes, and
-`ctrl+u` clears the query. Search is
+the title and library rows a `LIB` tag; duplicates are merged. Query words are
+matched independently and in any order, so `miles blue` finds *Kind Of Blue* by
+Miles Davis, combined with a year even (`miles 1959`), and small typos such as
+`miels davsi` are tolerated. Typing edits the query; `↓` moves focus to the
+result list, and `↑` past the top result returns to the text box. With a row
+highlighted, `enter` queues it next and starts it (a song starts that track; an
+album or playlist starts in full) without replacing the queue — everything that
+was already queued still plays after the selection. Press `q` while the result
+list is focused to instead append the row to the end of the queue without
+changing what is playing. `esc` closes, and `ctrl+u` clears the query. Search is
 not a download action — playing a result does not add it to your downloads.
 With offline mode on (`o`), search matches only what is stored on the device.
 Downloaded rows come from the profile the TUI drives; the startup check imports

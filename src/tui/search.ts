@@ -52,30 +52,130 @@ export function primaryByline(byline: string): string {
   return parts.find((p) => !GENERIC_BYLINE.test(p)) ?? '';
 }
 
+function tokensOf(s: string): string[] {
+  return s ? s.split(' ').filter(Boolean) : [];
+}
+
+/** How many typos a token may contain and still be considered a match. */
+function maxEdits(token: string): number {
+  // Numbers are values, not words: a year off by one is a different year.
+  if (/^\d+$/.test(token)) return 0;
+  if (token.length < 3) return 0;
+  return token.length < 7 ? 1 : 2;
+}
+
 /**
- * Relevance of one row: exact title, word-boundary prefix, substring, then
- * artist/creator matches. Zero means the row does not match at all.
+ * Bounded optimal-string-alignment distance (Levenshtein plus adjacent
+ * transpositions): gives up as soon as the distance exceeds `max`, which keeps
+ * fuzzy matching cheap when scanning a large library.
  */
-export function scoreMatch(query: string, title: string, byline: string): number {
+function editDistance(a: string, b: string, max: number): number {
+  if (a === b) return 0;
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+
+  // Three rotating rows: dp[i-2], dp[i-1] and the row being filled. Keeping
+  // them distinct matters: dp[i-2] is still read for transpositions.
+  let prevPrev: number[] | null = null;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  let cur = new Array<number>(b.length + 1);
+  for (let i = 1; i <= a.length; i++) {
+    cur[0] = i;
+    let rowMin = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let d = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+      if (
+        prevPrev &&
+        j > 1 &&
+        a[i - 1] === b[j - 2] &&
+        a[i - 2] === b[j - 1]
+      ) {
+        d = Math.min(d, prevPrev[j - 2] + 1);
+      }
+      cur[j] = d;
+      if (d < rowMin) rowMin = d;
+    }
+    if (rowMin > max) return max + 1;
+    const recycled = prevPrev;
+    prevPrev = prev;
+    prev = cur;
+    cur = recycled ?? new Array<number>(b.length + 1);
+  }
+  return prev[b.length] <= max ? prev[b.length] : max + 1;
+}
+
+/**
+ * Relevance of one query token inside one field: exact word, word prefix,
+ * substring, then a fuzzy word match with a small typo budget.
+ */
+function tokenScore(q: string, fieldTokens: string[]): number {
+  let best = 0;
+  for (const word of fieldTokens) {
+    if (word === q) return 100;
+    if (word.startsWith(q)) best = Math.max(best, q.length > 1 ? 80 : 60);
+    else if (word.includes(q)) best = Math.max(best, 55);
+  }
+  if (best > 0) return best;
+
+  const allowed = maxEdits(q);
+  if (allowed > 0) {
+    for (const word of fieldTokens) {
+      if (Math.abs(word.length - q.length) > allowed) continue;
+      const d = editDistance(q, word, allowed);
+      if (d <= allowed) best = Math.max(best, 45 - 10 * d);
+    }
+  }
+  return best;
+}
+
+const ARTIST_WEIGHT = 0.8;
+const META_WEIGHT = 0.5;
+
+/**
+ * Relevance of one row against the whole query. Every token in the query must
+ * match somewhere: the title, the artist/creator, or (more loosely) metadata
+ * such as a year. Tokens can combine across fields and in any order, so
+ * "miles blue" finds "Kind Of Blue" by Miles Davis, and each token tolerates
+ * a couple of typos. Zero means the row does not match at all.
+ */
+export function scoreMatch(
+  query: string,
+  title: string,
+  byline: string,
+  meta = '',
+): number {
   const q = normText(query);
   if (!q) return 0;
+  const qTokens = tokensOf(q);
+
   const t = normText(title);
   const b = normText(primaryByline(byline));
+  const tTokens = tokensOf(t);
+  const bTokens = tokensOf(b);
+  const mTokens = tokensOf(normText(meta));
 
-  let score = 0;
-  if (t) {
-    if (t === q) score = 100;
-    else if (t.startsWith(`${q} `)) score = 85;
-    else if (t.startsWith(q)) score = 80;
-    else if (t.includes(` ${q}`)) score = 60;
-    else if (t.includes(q)) score = 40;
+  let total = 0;
+  for (const qt of qTokens) {
+    let score = tokenScore(qt, tTokens);
+    if (score < 100 && bTokens.length) {
+      score = Math.max(score, ARTIST_WEIGHT * tokenScore(qt, bTokens));
+    }
+    if (score <= 0 && mTokens.length) {
+      score = META_WEIGHT * tokenScore(qt, mTokens);
+    }
+    if (score <= 0) return 0;
+    total += score;
   }
-  if (b) {
-    if (b === q) score = Math.max(score, 70);
-    else if (b.startsWith(q)) score = Math.max(score, 45);
-    else if (b.includes(q)) score = Math.max(score, 25);
-  }
-  return score;
+
+  // Reward the query appearing as a phrase in the title, not just word by word.
+  let bonus = 0;
+  if (t === q) bonus = 100;
+  else if (t.startsWith(q)) bonus = 60;
+  else if (t.includes(` ${q}`)) bonus = 30;
+
+  return Math.round(total / qTokens.length + bonus);
 }
 
 export function catalogResults(
@@ -194,7 +294,7 @@ export function localResults(
     }
   }
 
-  return out.filter((r) => scoreMatch(query, r.title, r.byline) > 0);
+  return out.filter((r) => scoreMatch(query, r.title, r.byline, r.meta) > 0);
 }
 
 function keyOf(r: SearchResult): string {
@@ -230,7 +330,7 @@ export function mergeAndRank(
   const merged = new Map<string, SearchResult>();
   for (const raw of items) {
     if (!raw.title) continue;
-    const score = scoreMatch(query, raw.title, raw.byline);
+    const score = scoreMatch(query, raw.title, raw.byline, raw.meta);
     if (score <= 0) continue;
     const item = { ...raw, score };
     const key = keyOf(item);
