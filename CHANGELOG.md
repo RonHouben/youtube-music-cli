@@ -28,6 +28,9 @@
   XDG state and cache directories, cookie decryption through libsecret
   (`secret-tool`) or KWallet with Chrome's `peanuts` fallback, and a
   `ytm-<version>-linux-x64.tar.gz` release archive with a bundled Node runtime.
+- A Linux smoke test (`scripts/verify-linux.sh`) and CI job that decrypt a
+  synthetic Chrome cookie database through both the `peanuts` fallback and a
+  keyring, then launch headless Chromium through the same path the CLI uses.
 - Vidami Blue pedal: the Loop switch is now a real A–B section loop (tap for
   start, end, clear) kept inside the player, and `ytm loop status|mark|set|clear`
   does the same from the shell. Holding Loop toggles repeat for the track,

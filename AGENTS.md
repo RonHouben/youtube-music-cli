@@ -164,7 +164,8 @@ src/        CLI implementation (cdp.ts = headless player, platform.ts = Chrome
             remap, pedal-guide.ts = calibration, loop.ts = A–B section loop,
             tui/ = full-screen player)
 native/     hid-listen.swift, the HID reader built by `npm run build:native`
-scripts/    packaging (macOS .pkg, Linux tarball, embedded Node runtime)
+scripts/    packaging (macOS .pkg, Linux tarball, embedded Node runtime) and
+            scripts/verify-linux.sh (Linux cookie + Chrome smoke test)
 skills/     portable AI skill(s)
 README.md   user documentation
 ```

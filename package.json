@@ -9,6 +9,7 @@
     "build": "tsc -p tsconfig.json",
     "build:native": "swiftc -O native/hid-listen.swift -o native/hid-listen",
     "package:linux": "scripts/package-linux.sh",
+    "verify:linux": "scripts/verify-linux.sh",
     "start": "node dist/cli.js"
   },
   "keywords": [

@@ -606,6 +606,7 @@ npm run build        # tsc
 npm test             # node:test via tsx
 scripts/package-cli.sh  # builds dist-release/ytm-<version>.pkg
 scripts/package-linux.sh # builds dist-release/ytm-<version>-linux-x64.tar.gz
+scripts/verify-linux.sh  # Linux cookie + headless Chrome smoke test
 ```
 
 CI runs `npm ci && npm run build && npm test` on every push and pull request.
