@@ -126,7 +126,20 @@ export function normaliseChord(chord: string) {
 }
 
 export function findHelper(): string | null {
+  if (!pedalSupported()) return null;
   return helperCandidates().find((p) => existsSync(p)) ?? null;
+}
+
+/** The foot-pedal reader is currently built only for macOS (IOKit HID). */
+export function pedalSupported(): boolean {
+  return process.platform === 'darwin';
+}
+
+/** Why `ytm listen` cannot start, worded for this platform. */
+export function pedalHint(): string {
+  return pedalSupported()
+    ? 'hid-listen helper is not built; run "npm run build:native" (needs the Xcode command line tools)'
+    : 'foot-pedal support (ytm listen) is currently macOS-only';
 }
 
 export interface PedalOptions {
@@ -141,9 +154,7 @@ export interface PedalOptions {
 export function watchPedal(opts: PedalOptions): ChildProcess {
   const helper = findHelper();
   if (!helper) {
-    throw new Error(
-      'hid-listen helper is not built; run "npm run build:native" (needs the Xcode command line tools)',
-    );
+    throw new Error(pedalHint());
   }
   const child = spawn(helper, ['--device', opts.device ?? 'Vidami'], {
     stdio: ['ignore', 'pipe', 'pipe'],

@@ -106,9 +106,6 @@ export async function downloadTarget(
   target: DownloadTarget,
   opts: DownloadOptions = {},
 ): Promise<DownloadOutcome> {
-  // In tab mode menus only render in the foreground; the headless backend has
-  // no window and ignores this.
-  if (client.backend === 'tab') await client.activate();
   return target.kind === 'song'
     ? await downloadSong(client, target, opts)
     : await downloadPage(client, target, opts);

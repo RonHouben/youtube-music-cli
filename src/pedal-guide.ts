@@ -6,8 +6,8 @@
  */
 import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { stateDir } from './platform.js';
 import { createInterface } from 'node:readline';
 import { emitKeypressEvents } from 'node:readline';
 import {
@@ -274,7 +274,7 @@ export function suggestedMap(results: StepResult[]): string {
 }
 
 export function calibrationPath() {
-  return join(homedir(), 'Library', 'Application Support', 'ytm', 'pedal-calibration.json');
+  return join(stateDir(), 'pedal-calibration.json');
 }
 
 // ---------------------------------------------------------------- the guide

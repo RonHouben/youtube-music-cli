@@ -1,13 +1,9 @@
 /** Small JSON files under the same directory as the other ytm caches. */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { cacheDir } from './platform.js';
 
-export function cacheDir(): string {
-  return process.platform === 'darwin'
-    ? join(homedir(), 'Library', 'Application Support', 'ytm')
-    : join(process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache'), 'ytm');
-}
+export { cacheDir };
 
 export function cachePath(name: string): string {
   return join(cacheDir(), name);

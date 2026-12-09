@@ -72,3 +72,57 @@ jobs:
           else
             gh release create "$TAG" "$pkg" --title "$TAG" --generate-notes
           fi
+
+  package-linux:
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Verify
+        run: |
+          npm ci
+          npm run build
+          npm test
+
+      - name: Resolve version
+        id: version
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            tag="${{ inputs.tag }}"
+          else
+            tag="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Node runtime for the bundle
+        env:
+          NODE_VERSION: 24.17.0
+        run: |
+          curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz" \
+            -o "$RUNNER_TEMP/node-linux-x64.tar.xz"
+          tar -xJf "$RUNNER_TEMP/node-linux-x64.tar.xz" -C "$RUNNER_TEMP"
+          echo "YTM_NODE_BIN=$RUNNER_TEMP/node-v$NODE_VERSION-linux-x64/bin/node" >> "$GITHUB_ENV"
+
+      - name: Build Linux tarball (CLI + embedded runtime)
+        env:
+          YTM_TARGET_ARCH: x64
+        run: scripts/package-linux.sh "${{ steps.version.outputs.version }}" dist-release
+
+      - name: Attach to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          tarball="dist-release/ytm-${TAG#v}-linux-x64.tar.gz"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$tarball" --clobber
+          else
+            gh release create "$TAG" "$tarball" --title "$TAG" --generate-notes
+          fi

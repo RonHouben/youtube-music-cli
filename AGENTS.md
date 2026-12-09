@@ -8,34 +8,30 @@ This file is the agent-facing entry point (`AGENTS.md`). The full portable skill
 is at `skills/youtube-music/SKILL.md` (Agent Skills format: `name` +
 `description` frontmatter and Markdown body).
 
-## Backends
+## Player
 
-There are two player backends. Pick one with a flag or `YTM_BACKEND`:
-
-- **headless (default)** — `--headless`. `ytm` starts a private, windowless
-  Chrome with its own persistent profile
-  (`~/Library/Application Support/ytm/headless`), imports your Chrome cookies on
-  first use, and drives it over the DevTools protocol. No tab or window of yours
-  is used. The browser stays alive between commands, so audio keeps playing
-  after the CLI exits.
-- **tab** — `--tab`. Drives the `music.youtube.com` tab in the Chrome you already
-  have open. Requires that tab to exist and "Allow JavaScript from Apple Events"
-  to be enabled.
+`ytm` runs one private, windowless Chrome and drives it over the DevTools
+protocol. It keeps its own persistent profile
+(`~/Library/Application Support/ytm/headless` on macOS,
+`$XDG_STATE_HOME/ytm/headless` on Linux), imports your Chrome cookies on first
+use, and needs no tab or window of yours. The browser stays alive between
+commands, so audio keeps playing after the CLI exits. `--headless` is accepted
+for compatibility; there is no tab backend. `YTM_CHROME` and
+`YTM_CHROME_ARGS` override the executable and wrapper arguments,
+`YTM_CHROME_PROFILE` the Chrome profile.
 
 Search and library reads use the YouTube API and the decrypted Chrome cookies, so
 they work without any browser.
 
 ## Ground rules
 
-- Run `ytm doctor` first if anything fails. It reports the backend, the player
-  state, cookies, API access and current playback.
+- Run `ytm doctor` first if anything fails. It reports the player state, cookies,
+  API access and current playback.
 - Every command prints structured JSON by default; add `--text` for
   human-readable output.
 - Quote album/playlist names with spaces or apostrophes as one argument.
-- In `--tab` mode the YouTube Music tab must be open in Chrome.
-- Download commands need album menus to render; in `--tab` mode that means the
-  tab is brought to the front, so `download missing` holds focus while it runs.
-  The headless backend does not need focus.
+- Download commands need album menus to render; the headless player has no
+  window, so no focus handling is needed.
 - In the TUI, `D` downloads the highlighted search row (or a track in its
   details panel). It only works while the result list has focus, not while
   typing.
@@ -134,8 +130,7 @@ ytm doctor
   `ytm sync --auto` in the background at startup and shows CHECKING/SYNCING) to
   copy Chrome's store into the headless player; it only imports when the player
   has nothing Chrome lacks, otherwise it reports pending. Re-run it after
-  downloading more in Chrome. `--tab` would use Chrome directly but needs
-  JavaScript from Apple Events, which recent Chrome often refuses.
+  downloading more in Chrome.
 - "get downloads from the TUI into the official Chrome app" → quit Chrome, then
   run `ytm sync --to-chrome` (or `ytm sync`, which pushes first when Chrome is
   closed). The TUI already does this per item after `D` when Chrome is quit;
@@ -164,11 +159,12 @@ ytm doctor
 ## Layout
 
 ```
-src/        CLI implementation (cdp.ts = headless backend, bridge.ts = tab backend,
-            hid.ts = foot pedal listener + hidutil remap, pedal-guide.ts = calibration,
-            loop.ts = A–B section loop, tui/ = full-screen player)
+src/        CLI implementation (cdp.ts = headless player, platform.ts = Chrome
+            discovery and XDG/macOS paths, hid.ts = foot pedal listener + hidutil
+            remap, pedal-guide.ts = calibration, loop.ts = A–B section loop,
+            tui/ = full-screen player)
 native/     hid-listen.swift, the HID reader built by `npm run build:native`
-scripts/    packaging (CLI .pkg with an embedded Node runtime)
+scripts/    packaging (macOS .pkg, Linux tarball, embedded Node runtime)
 skills/     portable AI skill(s)
 README.md   user documentation
 ```

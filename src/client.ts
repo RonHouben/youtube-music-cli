@@ -1,10 +1,6 @@
-import { execFile } from 'node:child_process';
 import { loopScript, NO_LOOP, type LoopState } from './loop.js';
-import { promisify } from 'node:util';
 import { HeadlessTab } from './cdp.js';
-import { Tab, type TabBackend } from './bridge.js';
-
-const run = promisify(execFile);
+import type { TabBackend } from './backend.js';
 
 const ITEM_SEL = 'ytmusic-grid-renderer ytmusic-two-row-item-renderer';
 const MENU_BTN = 'ytmusic-menu-renderer button[aria-label="Action menu"]';
@@ -50,14 +46,12 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export class Client {
   readonly tab: TabBackend;
+  readonly backend = 'headless' as const;
   private silentDepth = 0;
   private libraryReady = false;
 
-  constructor(
-    readonly backend: Backend = 'headless',
-    tab?: TabBackend,
-  ) {
-    this.tab = tab ?? (backend === 'headless' ? new HeadlessTab() : new Tab());
+  constructor(tab?: TabBackend) {
+    this.tab = tab ?? new HeadlessTab();
   }
 
   /** Close the player connection so the CLI can exit. */
@@ -66,40 +60,6 @@ export class Client {
       await this.tab.close?.();
     } catch {
       /* nothing to release */
-    }
-  }
-
-  /**
-   * Bring the player to the front so menus render. The headless player has no
-   * window, so nothing to activate.
-   */
-  async activate(): Promise<boolean> {
-    if (this.backend === 'headless') return true;
-    const script = `
-tell application "Google Chrome"
-  activate
-  set found to false
-  repeat with w in windows
-    set ti to 0
-    repeat with t in tabs of w
-      set ti to ti + 1
-      if URL of t contains "music.youtube.com" then
-        set index of w to 1
-        delay 0.2
-        set active tab index of window 1 to ti
-        set found to true
-        exit repeat
-      end if
-    end repeat
-    if found then exit repeat
-  end repeat
-  return found
-end tell`;
-    try {
-      const { stdout } = await run('osascript', ['-e', script], { encoding: 'utf8' });
-      return stdout.trim() === 'true';
-    } catch {
-      return false;
     }
   }
 
@@ -373,7 +333,6 @@ end tell`;
 
   // ---- download state/actions ------------------------------------
   async albumDownloadState(title: string, fallback?: number): Promise<DownloadResult> {
-    await this.activate();
     await sleep(300);
     await this.ensureLibrary(true);
     if (await this.confirmOpen()) {
@@ -391,7 +350,6 @@ end tell`;
   }
 
   async setAlbumDownload(title: string, want: boolean, fallback?: number): Promise<DownloadResult> {
-    await this.activate();
     await sleep(300);
     await this.ensureLibrary(true);
     await this.silent(true);
@@ -437,7 +395,6 @@ end tell`;
     albums: Array<{ title: string }>,
     progress?: (n: number, total: number, title: string, action: string) => void,
   ) {
-    await this.activate();
     await sleep(300);
     await this.silent(true);
     try {

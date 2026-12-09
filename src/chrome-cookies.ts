@@ -1,14 +1,14 @@
 import { execFileSync } from 'node:child_process';
 import { createDecipheriv, pbkdf2Sync } from 'node:crypto';
 import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-
-const DEFAULT_PROFILE = join(
-  homedir(),
-  'Library/Application Support/Google/Chrome/Default',
-);
+import {
+  chromeProfileCandidates,
+  isChromeProfile,
+  isMac,
+} from './platform.js';
 
 const SAME_SITE: Record<number, 'None' | 'Lax' | 'Strict'> = {
   0: 'None',
@@ -16,21 +16,70 @@ const SAME_SITE: Record<number, 'None' | 'Lax' | 'Strict'> = {
   2: 'Strict',
 };
 
-function safeStoragePassword(): string {
-  return execFileSync('security', [
-    'find-generic-password',
-    '-w',
-    '-s',
-    'Chrome Safe Storage',
-    '-a',
-    'Chrome',
-  ])
-    .toString()
-    .trim();
+/** Keyring entry name used by Chrome/Chromium on Linux. */
+function keyringApplication(profile: string): string {
+  if (/chromium/i.test(profile)) return 'chromium';
+  if (/brave/i.test(profile)) return 'brave';
+  if (/edge/i.test(profile)) return 'microsoft-edge';
+  return 'chrome';
 }
 
-function cookieKey(): Buffer {
-  return pbkdf2Sync(safeStoragePassword(), 'saltysalt', 1003, 16, 'sha1');
+/**
+ * The password Chrome used for its cookie key. macOS keeps it in the Keychain;
+ * Linux keeps it in the login keyring (libsecret/KWallet), falling back to
+ * Chrome's hardcoded "peanuts" password when no keyring is available.
+ */
+function safeStoragePassword(profile: string): string {
+  if (process.env.YTM_COOKIE_PASSWORD) return process.env.YTM_COOKIE_PASSWORD;
+
+  if (isMac) {
+    return execFileSync('security', [
+      'find-generic-password',
+      '-w',
+      '-s',
+      'Chrome Safe Storage',
+      '-a',
+      'Chrome',
+    ])
+      .toString()
+      .trim();
+  }
+
+  const app = keyringApplication(profile);
+  const schema = `${app}_libsecret_os_crypt_password_v2`;
+  const lookups = [
+    ['lookup', 'application', app],
+    ['lookup', 'xdg:schema', schema],
+  ];
+  for (const args of lookups) {
+    try {
+      const out = execFileSync('secret-tool', args, {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+      if (out) return out;
+    } catch {
+      /* tool missing or no matching entry: try the next lookup */
+    }
+  }
+
+  try {
+    const label = app === 'chromium' ? 'Chromium Safe Storage' : 'Chrome Safe Storage';
+    const out = execFileSync('kwallet-query', ['-r', label, 'kdewallet'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (out) return out;
+  } catch {
+    /* KWallet is not installed or has no entry */
+  }
+
+  return 'peanuts';
+}
+
+function cookieKey(profile: string): Buffer {
+  // Chrome uses 1003 PBKDF2 rounds on macOS and a single round on Linux.
+  return pbkdf2Sync(safeStoragePassword(profile), 'saltysalt', isMac ? 1003 : 1, 16, 'sha1');
 }
 
 function decryptValue(encrypted: Buffer, key: Buffer): string {
@@ -65,7 +114,9 @@ export interface ChromeCookie {
 }
 
 export function chromeProfileDir(): string {
-  return process.env.YTM_CHROME_PROFILE ?? DEFAULT_PROFILE;
+  if (process.env.YTM_CHROME_PROFILE) return process.env.YTM_CHROME_PROFILE;
+  const candidates = chromeProfileCandidates();
+  return candidates.find(isChromeProfile) ?? candidates[0];
 }
 
 /**
@@ -78,9 +129,16 @@ export function chromeUserDataDir(profile = chromeProfileDir()): string {
     : profile;
 }
 
+function cookieDatabase(profile: string): string {
+  for (const path of [join(profile, 'Network', 'Cookies'), join(profile, 'Cookies')]) {
+    if (existsSync(path)) return path;
+  }
+  return join(profile, 'Cookies');
+}
+
 export function readChromeCookies(hostLike = '%youtube.com'): ChromeCookie[] {
   const profile = chromeProfileDir();
-  const dbPath = join(profile, 'Cookies');
+  const dbPath = cookieDatabase(profile);
   if (!existsSync(dbPath)) {
     throw new Error(`Chrome cookie database not found at ${dbPath}`);
   }
@@ -107,7 +165,7 @@ export function readChromeCookies(hostLike = '%youtube.com'): ChromeCookie[] {
       expires_s: number;
       encrypted_value: Uint8Array;
     }>;
-    const key = cookieKey();
+    const key = cookieKey(profile);
     const out: ChromeCookie[] = [];
     for (const row of rows) {
       const value = decryptValue(Buffer.from(row.encrypted_value), key);

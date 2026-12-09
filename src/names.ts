@@ -8,9 +8,9 @@
  * and later runs only fetch albums added to the library since.
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { albumDetails, libraryAlbums, songById } from './api.js';
+import { cacheDir } from './platform.js';
 
 export interface Name {
   title: string;
@@ -33,11 +33,7 @@ interface Cache {
 const CACHE_VERSION = 1;
 
 function cachePath(): string {
-  const base =
-    process.platform === 'darwin'
-      ? join(homedir(), 'Library', 'Application Support', 'ytm')
-      : join(process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache'), 'ytm');
-  return join(base, 'offline-names.json');
+  return join(cacheDir(), 'offline-names.json');
 }
 
 function emptyCache(): Cache {

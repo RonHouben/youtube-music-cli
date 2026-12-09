@@ -9,40 +9,33 @@ Music web client and uses the library API through `youtubei.js`.
 
 ## How it works
 
-`ytm` ships two interchangeable player backends:
-
-| Backend | Flag | What it drives |
-| --- | --- | --- |
-| `headless` (default) | `--headless` | A private, windowless Chrome started by `ytm` |
-| `tab` | `--tab` | The YouTube Music tab in the Chrome you already have open |
-
-Both drive the same web player, so playback, library and download behaviour are
-identical. Choose once with `YTM_BACKEND=headless|tab`, or per command with the
-flag above.
-
-The headless backend is the default because it needs no open tab and no visible
-window. It keeps its own persistent profile at
-`~/Library/Application Support/ytm/headless`, so you stay signed in, and on first
-use it imports your YouTube cookies from Chrome (decrypted with the Keychain
-"Chrome Safe Storage" item). It runs as a separate Chrome process: no Dock icon
-and nothing in `/Applications`.
+`ytm` drives a private, windowless Chrome over the Chrome DevTools Protocol. It
+needs no open tab and no visible window. It keeps its own persistent profile at
+`~/Library/Application Support/ytm/headless` on macOS and
+`$XDG_STATE_HOME/ytm/headless` (usually `~/.local/state/ytm/headless`) on Linux,
+so you stay signed in, and on first use it imports your YouTube cookies from
+Chrome (decrypted with the macOS Keychain or the Linux login keyring). It runs as
+a separate Chrome process: on macOS there is no Dock icon and nothing in
+`/Applications`. `--headless` is still accepted for compatibility.
 
 Search and library reads go through the YouTube API using those same cookies, so
 they never need a browser at all.
 
-Playback is an ordinary Chrome media session, so the macOS **Now Playing** panel
-and the media keys (F8/F9, next/previous) control it — no companion menu bar app
-is needed.
+Playback is an ordinary Chrome media session. On macOS the **Now Playing** panel
+and the media keys (F8/F9, next/previous) control it; on Linux Chrome exposes the
+same session through MPRIS when the desktop supports it.
 
 ## Requirements
 
-- macOS with Google Chrome installed and signed in to
+- macOS or Linux with Google Chrome or Chromium installed and signed in to
   <https://music.youtube.com> at least once
+- Linux: `secret-tool` (libsecret) or KWallet for cookie decryption. Without a
+  keyring Chrome uses its hardcoded `peanuts` password, which also works; set
+  `YTM_COOKIE_PASSWORD` if your setup uses a different password.
 - YouTube Music Premium (for downloads)
-- Node.js 22+ only for a source install; the installer bundles its own runtime
+- Node.js 22+ only for a source install; the installers bundle their own runtime
   (the CLI uses the built-in `WebSocket` and `node:sqlite`)
-- Only for `--tab`: Chrome setting **View → Developer → Allow JavaScript from
-  Apple Events**
+- Foot-pedal support (`ytm listen`) is currently macOS-only
 
 ## Install
 
@@ -51,12 +44,13 @@ Prebuilt artifacts are attached to every
 
 | Asset | What it is |
 | --- | --- |
-| `ytm-<version>.pkg` | Installs `ytm` in `/usr/local/bin`, with a bundled Node runtime and single-file CLI in `/usr/local/libexec/ytm`. No npm, no Node needed. |
+| `ytm-<version>.pkg` | macOS installer. Puts `ytm` in `/usr/local/bin`, with a bundled Node runtime and single-file CLI in `/usr/local/libexec/ytm`. No npm, no Node needed. |
+| `ytm-<version>-linux-x64.tar.gz` | Linux archive with `bin/ytm` and a bundled Node runtime in `libexec/ytm`. Extract it, put it somewhere permanent, and link `bin/ytm` onto your `PATH`. No npm, no Node needed. |
 
 GitHub still adds its generated "Source code" archives to every release; those
 are not installable.
 
-### From a release
+### From a macOS release
 
 ```bash
 sudo installer -pkg ytm-<version>.pkg -target /
@@ -77,6 +71,21 @@ Uninstall:
 
 ```bash
 sudo rm -rf /usr/local/bin/ytm /usr/local/libexec/ytm
+```
+
+### From a Linux release
+
+```bash
+tar -xzf ytm-<version>-linux-x64.tar.gz
+sudo mv ytm /opt/ytm
+sudo ln -sf /opt/ytm/bin/ytm /usr/local/bin/ytm
+ytm doctor
+```
+
+Uninstall:
+
+```bash
+sudo rm -rf /opt/ytm /usr/local/bin/ytm
 ```
 
 ### From source
@@ -195,7 +204,8 @@ export DISCOGS_TOKEN=your-token   # add to ~/.zshrc to keep it
 ```
 
 Answers are cached, so the database grows as you listen. Under
-`~/Library/Application Support/ytm` the app keeps `song-info.json` (up to 2000
+`~/Library/Application Support/ytm` on macOS (`$XDG_CACHE_HOME/ytm` on Linux)
+the app keeps `song-info.json` (up to 2000
 tracks, a year) and `search-details.json` (up to 500 album/playlist expansions,
 a month); a name you have looked up once also remembers which upload it
 resolved to, so repeat lookups skip the catalogue search. The TUI reads the same
@@ -357,11 +367,10 @@ isn't reachable (casting to
 another device, or the tap is blocked) the visualizer settles into a quiet idle.
 If the player is signed out or the connection stalls, the TUI stays up, keeps
 the last track on screen and shows a banner — it reconnects on its own. When the
-cover cannot be read (offline, CORS or a tab-mode limitation) the stage falls
+cover cannot be read (offline, CORS or no artwork) the stage falls
 back to a generated blue-hour scene.
 
-It needs a real terminal (`isatty`); use `--tab` or the default headless backend
-like any other command.
+It needs a real terminal (`isatty`), like any other command.
 
 ## Offline downloads
 
@@ -370,7 +379,7 @@ call that lists them. `ytm downloads` reads the local IndexedDB store instead.
 With the default `--source auto` it uses the player when that works (and can ask
 the app's local downloads views for titles), otherwise it opens a throwaway
 headless Chrome on a copy of your Chrome profile's IndexedDB metadata — no
-AppleScript, no sign-in, no copy of the 13 GB of media.
+Apple Events, no sign-in, no copy of the 13 GB of media.
 
 ```bash
 ytm downloads                # structured JSON: source, counts, albums, tracks
@@ -385,7 +394,8 @@ ytm downloads --profile "$HOME/Library/Application Support/Google/Chrome/Profile
 Only the LevelDB keys are read, so it works while Chrome is running. Titles and
 artists are resolved from the YouTube Music API — library album details cover
 most downloads, and leftover ids are looked up individually — then cached in
-`~/Library/Application Support/ytm/offline-names.json`. The first run after a
+`~/Library/Application Support/ytm/offline-names.json` on macOS
+(`$XDG_CACHE_HOME/ytm/offline-names.json` on Linux). The first run after a
 large import takes a few seconds; later runs reuse the cache. If the API is
 unreachable, the result lists the stored IDs.
 
@@ -441,7 +451,7 @@ something else exits 1 with a JSON error, and reads (`search`, `library albums`,
 downloaded entries.
 
 The index is read from the player being driven, never from another profile: the
-headless player and a Chrome tab (`--tab`) keep separate stores, so offline mode
+headless player and your Chrome profile keep separate stores, so offline mode
 fails with a hint when the active player has nothing downloaded but another
 profile does. Run `ytm sync` first to copy Chrome's downloads into the headless
 player.
@@ -528,14 +538,15 @@ helper path and connected pedal.
 
 ## Notes
 
-- With the default headless backend there is nothing to open. `ytm browser start`
-  warms the player up in the background; `ytm browser stop` quits it. The player
-  keeps running between commands, so music continues after the CLI exits.
+- There is nothing to open. `ytm browser start` warms the player up in the
+  background; `ytm browser stop` quits it. The player keeps running between
+  commands, so music continues after the CLI exits.
 - `ytm browser status` reports the port (9333), profile, page and sign-in state.
   `YTM_HEADLESS_PORT` and `YTM_HEADLESS_PROFILE` override the port and profile.
-- In `--tab` mode the YouTube Music tab must stay open in Chrome, and download
-  commands bring it to the front because album action menus only render in a
-  visible tab. The headless backend has no such constraint.
+- `YTM_CHROME` picks the Chrome/Chromium executable and `YTM_CHROME_ARGS` passes
+  extra arguments before Chrome's own flags. That covers wrappers such as
+  `YTM_CHROME=/usr/bin/flatpak YTM_CHROME_ARGS="run com.google.Chrome"`, and
+  containers that need `YTM_CHROME_ARGS=--no-sandbox`.
 - Playback is driven through the player bar buttons. `ytm seek` sets the media
   element's `currentTime` (accepting seconds, `m:ss`, `+15`/`-15`, or `50%`), so
   it works whether the player is playing or paused. `ytm now` also reports
@@ -562,9 +573,10 @@ helper path and connected pedal.
 
 ```
 src/
-  chrome-cookies.ts  Chrome cookie decryption (Keychain + AES)
-  cdp.ts             headless backend: Chrome lifecycle + DevTools protocol
-  bridge.ts          tab backend: AppleScript → execute javascript
+  chrome-cookies.ts  Chrome cookie decryption (Keychain/libsecret + AES)
+  cdp.ts             headless player: Chrome lifecycle + DevTools protocol
+  platform.ts        Chrome discovery and XDG/macOS state directories
+  backend.ts         JavaScript execution interface for the player
   api.ts             youtubei.js / ytmusic-api wrappers
   client.ts          playback + download actions (async, backend-agnostic)
   download.ts        search-row target resolution + app Download action
@@ -580,7 +592,7 @@ src/
     braille.ts       2x4 sub-cell drawing
     term.ts          colour downgrade and text helpers
     probe.ts         page probes, the WebAudio tap and cover-art sampling
-scripts/             packaging (CLI .pkg with an embedded Node runtime)
+scripts/             packaging (macOS .pkg and Linux tarball, embedded Node runtime)
 .github/workflows/   CI (build + tests) and release packaging
 skills/youtube-music/SKILL.md   portable agent skill
 AGENTS.md            cross-agent entry point
@@ -593,6 +605,7 @@ CHANGELOG.md         release notes
 npm run build        # tsc
 npm test             # node:test via tsx
 scripts/package-cli.sh  # builds dist-release/ytm-<version>.pkg
+scripts/package-linux.sh # builds dist-release/ytm-<version>-linux-x64.tar.gz
 ```
 
 CI runs `npm ci && npm run build && npm test` on every push and pull request.

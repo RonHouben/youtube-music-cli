@@ -20,6 +20,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CHROME, Cdp, headlessStatus } from './cdp.js';
+import { chromeArgs } from './platform.js';
 import { chromeProfileDir } from './chrome-cookies.js';
 import { resolveNames } from './names.js';
 import type { Client } from './client.js';
@@ -240,6 +241,7 @@ export async function readChromeOffline(profile = chromeProfileDir()): Promise<S
     child = spawn(
       CHROME,
       [
+        ...chromeArgs(),
         '--headless=new',
         `--remote-debugging-port=${port}`,
         `--user-data-dir=${tmp}`,
@@ -329,11 +331,9 @@ export async function listOffline(
   let playerError: unknown = null;
 
   if (mode !== 'chrome-profile') {
-    const usable = client.backend !== 'headless'
-      ? true
-      : await headlessStatus()
-          .then((s) => Boolean(s.running && s.signedIn))
-          .catch(() => false);
+    const usable = await headlessStatus()
+      .then((s) => Boolean(s.running && s.signedIn))
+      .catch(() => false);
     if (usable) {
       try {
         found = await scan(client.tab);
@@ -349,7 +349,7 @@ export async function listOffline(
     // offline gate needs the player that actually holds the files.
     if (playerError) throw playerError;
     throw new Error(
-      'the player is not usable (not running or not signed in); start it with "ytm browser start" or use --tab',
+      'the player is not usable (not running or not signed in); start it with "ytm browser start"',
     );
   }
   if (mode !== 'player' && (!found || isEmpty(found))) {
@@ -452,20 +452,18 @@ export function buildIndex(report: OfflineReport): OfflineIndex {
 }
 
 /** Downloads that exist elsewhere than the player being driven (for hints). */
-async function elsewhere(tab: boolean): Promise<string> {
+async function elsewhere(): Promise<string> {
   try {
     const found = await readChromeOffline();
     const tracks = parseMediaKeys(found.mediaKeys ?? []).length;
     const albums = parseEntityKeys(found.entityKeys ?? []).length;
     if (!tracks && !albums) return '';
     const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
-    const how = tab
-      ? 'turn on "View → Developer → Allow JavaScript from Apple Events" in Chrome'
-      : 'run with --tab';
+    const how = 'run "ytm sync" to bring those downloads into the player';
     return ` Your Chrome profile holds ${plural(tracks, 'downloaded track')} and ${plural(
       albums,
       'album',
-    )}; ${how} to play those.`;
+    )}; ${how}.`;
   } catch {
     return '';
   }
@@ -494,11 +492,11 @@ export async function loadOfflineLibrary(
     });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    const hint = /Apple Events/.test(msg) ? '' : await elsewhere(client.backend === 'tab');
+    const hint = await elsewhere();
     throw new Error(`${msg.replace(/\.$/, '')}.${hint}`);
   }
   if (!report.counts.albums && !report.counts.tracks) {
-    const hint = await elsewhere(client.backend === 'tab');
+    const hint = await elsewhere();
     throw new Error(
       `no downloads in the player being driven.${hint || ' Download something first.'}`,
     );

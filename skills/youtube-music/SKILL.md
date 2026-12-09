@@ -6,24 +6,21 @@ description: Control the signed-in YouTube Music client from the shell with the 
 # YouTube Music (`ytm`)
 
 `ytm` is a TypeScript CLI at `~/code/private/youtube-music-cli` (linked on PATH).
-It drives the YouTube Music web client that is signed in to Chrome. By default it
-runs a private, windowless Chrome of its own (`--headless`); `--tab` drives the
-YouTube Music tab in your open Chrome instead, and `YTM_BACKEND` picks a default.
-Every command prints structured JSON by default; pass `--text` for human-readable
-output.
+It drives the YouTube Music web client that is signed in to Chrome, using a
+private, windowless Chrome of its own. Every command prints structured JSON by
+default; pass `--text` for human-readable output.
 
 ## Before anything else
 
 If a command fails, run `ytm doctor` first. It reports:
-- the backend (`backend`) and player state (`player`),
+- the player (`backend` is always `headless`) and player state (`player`),
 - session cookies (`cookies`),
 - API access and library album count (`albums`),
 - current playback.
 
-Nothing needs to be open with the default headless backend. `ytm browser start`
-launches it, `ytm browser status` shows whether it is running and signed in, and
-`ytm browser stop` quits it. With `--tab`, the YouTube Music tab
-(`https://music.youtube.com`) must be open in Chrome.
+Nothing needs to be open. `ytm browser start` launches the player,
+`ytm browser status` shows whether it is running and signed in, and
+`ytm browser stop` quits it.
 
 ## Commands
 
@@ -123,16 +120,13 @@ YTM_OFFLINE=1 ytm now                # env var instead of the flag
 Online `play` (no `--offline`) also downloads the track it is about to play; the
 JSON says what the menu did (`downloaded`, `already_downloaded`, `menu_failed`).
 Offline mode reads the store of the player being driven, so a headless player
-and Chrome (`--tab`) have separate downloads; if the active one is empty the
+and Chrome have separate downloads; if the active one is empty the
 command fails and names the profile that does have them.
 
 ## Notes
 
 - `--text` can go before or after the command.
 - Album and playlist names with spaces/apostrophes must be one quoted argument.
-- With `--tab`, download commands bring the YouTube Music tab to the front; the
-  album action menus only render in a visible tab, so `download missing` holds
-  focus while it runs. The headless backend needs no focus.
 - `ytm seek` sets the player's `currentTime`: seconds (`90`), `m:ss`, `h:mm:ss`,
   relative (`+15`/`-15`) or percentages (`50%`). It works while paused too.
 - Playback controls act on the player bar of the signed-in player; they do not
@@ -187,14 +181,13 @@ command fails and names the profile that does have them.
 - "What do I have offline?" → `ytm downloads` (structured JSON). Downloads are
   per device/profile; the default
   `--source auto` reads the player profile when it can and otherwise reads your
-  Chrome profile directly (no AppleScript/sign-in needed). `--ids` returns
+  Chrome profile directly (no Apple Events/sign-in needed). `--ids` returns
   stored IDs; titles come from the player's downloads views.
 - "My Chrome downloads are missing from the CLI/TUI" → YouTube Music keeps
   downloads per browser profile. The TUI runs `ytm sync --auto` in the background
   at startup (CHECKING/SYNCING badge); run `ytm sync` manually to import now. It
   only imports when the player has nothing Chrome lacks, otherwise it reports
-  pending. `--tab` needs JavaScript from Apple Events, which recent Chrome
-  refuses.
+  pending.
 - "Get TUI downloads into Chrome" → quit Chrome, then `ytm sync --to-chrome`
   (or `ytm sync`, which pushes player-only items first when Chrome is quit).
   The TUI pushes the exact item you pressed `D` on automatically when Chrome is

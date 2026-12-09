@@ -133,7 +133,7 @@ export async function probePlayer(tab: TabLike): Promise<PlayerProbe> {
  * Sample the current cover art into a glyph/colour grid inside the player page.
  * Doing it there lets Chrome decode the image and honour its CORS rules; the
  * TUI never has to ship an image decoder. Returns null when the cover cannot be
- * read (offline, CORS, no artwork, or the tab backend cannot await promises).
+ * read (offline, CORS or no artwork).
  */
 export async function fetchArtGrid(
   tab: TabLike,

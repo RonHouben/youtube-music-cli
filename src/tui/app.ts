@@ -844,7 +844,6 @@ export class Tui {
 
   private startSyncIfNeeded(): boolean {
     if (this.syncOption === false) return false;
-    if (this.client.backend !== 'headless') return false;
     this.startSync(this.syncOption === true);
     return true;
   }

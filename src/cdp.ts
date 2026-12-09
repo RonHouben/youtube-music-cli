@@ -1,19 +1,16 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, openSync, closeSync, existsSync, readlinkSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { JSError, type TabBackend } from './bridge.js';
+import { JSError, type TabBackend } from './backend.js';
 import { readChromeCookies } from './chrome-cookies.js';
+import { chromeArgs, chromeBinary, defaultChromeUserDataDir, stateDir } from './platform.js';
 
-export const CHROME =
-  process.env.YTM_CHROME ??
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+export const CHROME = chromeBinary();
 
 export const HEADLESS_PORT = Number(process.env.YTM_HEADLESS_PORT ?? 9333);
 export const HEADLESS_PROFILE =
-  process.env.YTM_HEADLESS_PROFILE ??
-  join(homedir(), 'Library/Application Support/ytm/headless');
+  process.env.YTM_HEADLESS_PROFILE ?? join(stateDir(), 'headless');
 
 const BASE = `http://127.0.0.1:${HEADLESS_PORT}`;
 const MUSIC_URL = 'https://music.youtube.com/';
@@ -191,26 +188,12 @@ export function chromeDirInUse(userDataDir: string): boolean {
     return false;
   }
   for (const line of table.split('\n')) {
-    if (!line.includes('Google Chrome.app/Contents/MacOS/Google Chrome')) continue;
-    if (line.includes('--type=') || line.includes('--headless')) continue;
+    if (!line || line.includes('--type=')) continue;
     const match = /--user-data-dir=(?:"([^"]+)"|(\S+))/.exec(line);
     const dir = match ? (match[1] ?? match[2]) : defaultChromeUserDataDir();
     if (normalize(dir) === wanted) return true;
   }
   return false;
-}
-
-function defaultChromeUserDataDir(): string {
-  return process.platform === 'darwin'
-    ? join(homedir(), 'Library', 'Application Support', 'Google', 'Chrome')
-    : join(homedir(), '.config', 'google-chrome');
-}
-
-/** ytm's own state directory, kept out of the Chrome profile. */
-function ytmStateDir(): string {
-  return process.platform === 'darwin'
-    ? join(homedir(), 'Library', 'Application Support', 'ytm')
-    : join(process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache'), 'ytm');
 }
 
 async function launchBrowser(): Promise<string> {
@@ -223,6 +206,7 @@ async function launchBrowser(): Promise<string> {
   const child = spawn(
     CHROME,
     [
+      ...chromeArgs(),
       '--headless=new',
       `--remote-debugging-port=${HEADLESS_PORT}`,
       `--user-data-dir=${HEADLESS_PROFILE}`,
@@ -531,7 +515,7 @@ export async function openProfileSession(
   }
   mkdirSync(userDataDir, { recursive: true });
   const port = await freePort();
-  const logPath = join(ytmStateDir(), 'chrome-push.log');
+  const logPath = join(stateDir(), 'chrome-push.log');
   let log: number | null = null;
   try {
     mkdirSync(dirname(logPath), { recursive: true });
@@ -542,6 +526,7 @@ export async function openProfileSession(
   const child = spawn(
     CHROME,
     [
+      ...chromeArgs(),
       '--headless=new',
       `--remote-debugging-port=${port}`,
       `--user-data-dir=${userDataDir}`,
@@ -753,6 +738,7 @@ export async function loginHeadless(timeoutMs = 600000): Promise<{ signedIn: boo
   const child = spawn(
     CHROME,
     [
+      ...chromeArgs(),
       `--remote-debugging-port=${HEADLESS_PORT}`,
       `--user-data-dir=${HEADLESS_PROFILE}`,
       '--no-first-run',

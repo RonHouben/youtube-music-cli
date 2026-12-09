@@ -20,8 +20,8 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { stateDir } from './platform.js';
 import {
   HEADLESS_PROFILE,
   chromeDirInUse,
@@ -58,9 +58,7 @@ function originDirs(profileDir: string): OriginDirs {
 }
 
 function baseDir(): string {
-  return process.platform === 'darwin'
-    ? join(homedir(), 'Library', 'Application Support', 'ytm')
-    : join(process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache'), 'ytm');
+  return stateDir();
 }
 
 export function syncLockPath(): string {
@@ -297,7 +295,7 @@ async function readPlayerKeys(playerProfile: string): Promise<DownloadKeys> {
     // start a browser just to inspect counts.
     if (!status.running) return await readKeys(playerProfile);
     if (!status.signedIn) await startHeadless();
-    const client = new Client('headless');
+    const client = new Client();
     try {
       const report = await listOffline(client, {
         source: 'player',
@@ -384,7 +382,7 @@ export async function pushDownloadsToChrome(
     if (!session.signedIn) {
       throw new Error('the Chrome profile is not signed in to YouTube Music');
     }
-    const client = new Client('headless', session.tab);
+    const client = new Client(session.tab);
     for (let i = 0; i < batch.length; i++) {
       const task = batch[i];
       opts.onProgress?.(i, batch.length, task.id);
@@ -690,7 +688,7 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
     const status = await startHeadless();
     if (!status.running) throw new Error('the headless player did not start after the sync');
 
-    const client = new Client('headless');
+    const client = new Client();
     try {
       const report = await listOffline(client, {
         source: 'player',

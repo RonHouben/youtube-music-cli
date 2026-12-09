@@ -24,7 +24,7 @@ import {
   startHeadless,
   stopHeadless,
 } from './cdp.js';
-import { Client, type Backend } from './client.js';
+import { Client } from './client.js';
 import { formatDate, groupCredits, type SongInfo, type SourceStatus } from './credits.js';
 import { songInfo } from './info.js';
 import {
@@ -35,6 +35,7 @@ import {
   clearRemap,
   listPedals,
   parseMap,
+  pedalHint,
   watchPedal,
   type PedalAction,
 } from './hid.js';
@@ -48,15 +49,8 @@ import { runTui } from './tui/app.js';
 import { parseVisualizerChoice, VISUALIZER_CHOICES } from './tui/mood.js';
 import { wrapText } from './tui/term.js';
 
-function backendFromArgv(): Backend {
-  const argv = process.argv.slice(2);
-  if (argv.includes('--tab')) return 'tab';
-  if (argv.includes('--headless')) return 'headless';
-  return process.env.YTM_BACKEND === 'tab' ? 'tab' : 'headless';
-}
-
 const program = new Command();
-const client = new Client(backendFromArgv());
+const client = new Client();
 
 program
   .name('ytm')
@@ -65,8 +59,7 @@ program
   .option('--json', 'JSON output (the default)')
   .option('--text', 'human-readable output instead of JSON')
   .option('--offline', 'only use downloaded songs; play and queue fail, reads filter (also YTM_OFFLINE=1)')
-  .option('--headless', 'drive a private headless Chrome (default)')
-  .option('--tab', 'drive the YouTube Music tab in your running Chrome')
+  .option('--headless', 'run the private headless Chrome player (the default, and only backend)')
   .showHelpAfterError();
 
 const isText = () => Boolean(program.opts().text);
@@ -664,7 +657,7 @@ program
       if (opts.calibrate) {
         const helper = findHelper();
         if (!helper) {
-          return fail(new Error('hid-listen helper is not built; run "npm run build:native"'));
+          return fail(new Error(pedalHint()));
         }
         const results = await runCalibration({ helper, device: opts.device });
         if (!results) return log('calibration cancelled; nothing saved');
@@ -692,11 +685,7 @@ program
         return fail(e);
       }
       if (!findHelper()) {
-        return fail(
-          new Error(
-            'hid-listen helper is not built; run "npm run build:native" (needs the Xcode command line tools)',
-          ),
-        );
+        return fail(new Error(pedalHint()));
       }
 
       // Chords such as ctrl+p would reach the frontmost app too; remap this
@@ -1320,20 +1309,12 @@ browser
 // ---------------------------------------------------------------- doctor
 program
   .command('doctor')
-  .description('check the player backend, session cookies and API')
+  .description('check the player, session cookies and API')
   .action(async () => {
     const report: Record<string, unknown> = { backend: client.backend };
-    if (client.backend === 'headless') {
-      report.player = await headlessStatus().catch((e) => ({
-        error: e instanceof Error ? e.message : String(e),
-      }));
-    } else {
-      try {
-        report.player = await client.tab.js('({url:location.href, ready:document.readyState})');
-      } catch (e) {
-        report.player = { error: e instanceof Error ? e.message : String(e) };
-      }
-    }
+    report.player = await headlessStatus().catch((e) => ({
+      error: e instanceof Error ? e.message : String(e),
+    }));
     try {
       const cookies = readChromeCookies();
       report.cookies = {
@@ -1346,14 +1327,14 @@ program
     const helper = findHelper();
     report.pedal = helper
       ? { helper, devices: await listPedals() }
-      : { helper: null, devices: [], hint: 'run "npm run build:native" for foot-pedal support' };
+      : { helper: null, devices: [], hint: pedalHint() };
     try {
       report.account = await accountName();
       report.albums = (await libraryAlbums()).length;
     } catch (e) {
       report.api = { error: e instanceof Error ? e.message : String(e) };
     }
-    if (client.backend === 'tab' || (report.player as { running?: boolean })?.running) {
+    if ((report.player as { running?: boolean })?.running) {
       try {
         const idx = await loadOfflineIndex(client);
         report.downloads = { albums: idx.albums.size, tracks: idx.tracks.size };

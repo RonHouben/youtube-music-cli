@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Removed
+
+- The `--tab` backend and its AppleScript bridge. The headless player is now the
+  only backend, and it runs on macOS and Linux alike. `--headless` remains
+  accepted for compatibility; `YTM_BACKEND` no longer selects a backend.
+
 ### Fixed
 
 - `ytm listen` no longer leaks pedal keys into the frontmost app: the pedal's
@@ -18,6 +24,10 @@
 
 ### Added
 
+- Linux support for the headless player: Chrome/Chromium discovery from `PATH`,
+  XDG state and cache directories, cookie decryption through libsecret
+  (`secret-tool`) or KWallet with Chrome's `peanuts` fallback, and a
+  `ytm-<version>-linux-x64.tar.gz` release archive with a bundled Node runtime.
 - Vidami Blue pedal: the Loop switch is now a real A–B section loop (tap for
   start, end, clear) kept inside the player, and `ytm loop status|mark|set|clear`
   does the same from the shell. Holding Loop toggles repeat for the track,
