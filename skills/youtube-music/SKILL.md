@@ -53,6 +53,11 @@ ytm sync --to-chrome      # push player-only downloads into Chrome (quit Chrome 
 Inspect:
 ```bash
 ytm now
+ytm info "So What"        # personnel, recording date, album facts, notes
+ytm info --artist "Miles Davis"
+ytm info                  # the current track
+ytm info --refresh        # bypass the cache
+ytm info --cached         # answer from the cache only, no network
 ytm search "cool jazz" --kind songs
 ytm search "cool jazz" --kind albums
 ytm library albums
@@ -139,12 +144,24 @@ command fails and names the profile that does have them.
   there is no album-level queue command and no play-next.
 - `album state` returns `downloaded` / `not_downloaded`; downloads are
   device/profile-specific and do not sync to other devices.
+- `info` merges YouTube Music (album blurb, artist bio, label delivery
+  metadata), MusicBrainz (performer/instrument relationships, session dates,
+  studios) and Discogs (deep personnel, pressings, liner notes). Discogs needs
+  `DISCOGS_TOKEN`; without it the other two still answer. A source that was
+  skipped or failed is reported in `sources` rather than failing the command.
 - Exit code 1 and `{ "error": "…" }` on stderr means the command failed; include
   that text when reporting back.
 
 ## Workflow hints
 
 - "Play X" → `ytm play "X"`. If the user means an album, use `--album`.
+- "Who played on this?" / "who plays bass on X?" / "when was X recorded?" →
+  `ytm info "X"` (add `--artist` to disambiguate; no query means the current
+  track). `--text` prints a personnel table with album, date and notes. For
+  instrument-level credits, Discogs needs `DISCOGS_TOKEN`; say which sources
+  answered if the result looks thin.
+- While the TUI runs, `i` opens the song info card (j/k scroll, i/esc close) and
+  `→` on a search result shows a song's credits inline.
 - "Open a player in the terminal" / "show a visualizer" → `ytm tui` (interactive;
   only in a real terminal). Keys: space, n/p, ←/→, l, s, r, j/k, enter,
   v/shift+v (visualizer styles), a (auto visualizer on/off), `/` (search),

@@ -135,6 +135,11 @@ ytm browser start | stop | status   # headless player lifecycle
 ytm browser login              # sign the private profile in once
 ytm doctor
 
+ytm info "So What"             # who played what, when it was recorded, notes
+ytm info --artist "Miles Davis"
+ytm info                       # credits for whatever is playing now
+ytm info --video <id> --refresh
+
 ytm listen                    # foot pedal (Vidami Blue) → playback
 ytm listen --learn            # print the chord each pedal sends
 ytm listen --calibrate        # guided capture of every switch
@@ -153,6 +158,55 @@ ytm library albums --text
 
 Errors follow the same rule: exit code 1 plus `{ "error": "…" }` on stderr
 (`error: …` with `--text`).
+
+## Song information
+
+`ytm info` answers "who played on this, and when was it recorded". It is the
+same engine behind the TUI's song detail panel and the `i` card, and it merges
+three sources, each of which is optional in practice:
+
+| Source | Contributes | Needs |
+| --- | --- | --- |
+| **YouTube Music** | album blurb, artist biography, the label's delivery metadata (℗ line, release date, composer/producer) | nothing |
+| **MusicBrainz** | performer relationships with instruments, session dates, studios, the original release | nothing (1 request/second, cached) |
+| **Discogs** | deep personnel, pressing label and catalogue number, liner notes | `DISCOGS_TOKEN` |
+
+```bash
+ytm info "So What"
+ytm info "So What" --artist "Miles Davis"   # narrow the search
+ytm info                       # the track that is playing
+ytm info --video dQw4w9WgXcQ   # a specific upload
+ytm info --cached              # answer from the cache only, no network
+ytm info --refresh             # ignore the cache
+ytm info --no-discogs          # skip a source
+```
+
+`--text` prints a personnel table with the album, recording date and a notes
+section; JSON keeps the same data plus a `sources` list saying what answered and
+what did not. A source that is unavailable, slow or unconfigured is reported
+there instead of failing the command, so the answer always comes back.
+
+Discogs is the strongest source for instrument-level credits and is the only one
+that needs configuring: create a personal access token at
+<https://www.discogs.com/settings/developers> and export it.
+
+```bash
+export DISCOGS_TOKEN=your-token   # add to ~/.zshrc to keep it
+```
+
+Answers are cached, so the database grows as you listen. Under
+`~/Library/Application Support/ytm` the app keeps `song-info.json` (up to 2000
+tracks, a year) and `search-details.json` (up to 500 album/playlist expansions,
+a month); a name you have looked up once also remembers which upload it
+resolved to, so repeat lookups skip the catalogue search. The TUI reads the same
+files, so a track inspected in `ytm info` opens instantly in the `i` card and
+vice versa. `ytm info --cached` answers without touching the network once a
+track is in there — the closest thing to an offline line-notes database.
+
+When a source returned an error rather than simply having no data, the cached
+answer expires after an hour so the next run retries it. Offline mode in the TUI
+(`o`) reads the cache only and never fills it; look a track up once online and
+it stays available.
 
 ## TUI
 
@@ -220,7 +274,20 @@ check off.
 | `o` | toggle offline mode (only downloaded tracks) |
 | `v` / `shift+v` | next / previous visualizer style (turns auto off) |
 | `a` | toggle automatic visualizer switching |
+| `i` | song info card: personnel, recording date and notes |
 | `q` | quit |
+
+Press `i` for the song info card: a scrollable panel over the player with the
+album, recording date and studio, the full personnel list with instruments, and
+notes — album blurb, artist biography and derived facts. `j`/`k` scroll, `i` or
+`esc` closes. It answers from a cache first, so a track you have already looked
+at opens instantly; the first lookup of a new track may take a moment while the
+sources answer. While online, the TUI walks the **whole queue** in the
+background — from the track that is playing to the end — so the card is ready
+for whatever you select. Anything already cached is skipped, tracks YouTube
+Music appends while the pass runs are picked up on the next one, and moving the
+cursor brings that row to the front of the queue. Offline mode never fetches —
+it only reads what is already cached.
 
 Press `/` for a live search: results appear as you type, in one relevance-ranked
 list in a box over the dimmed player. It covers YouTube Music
@@ -242,8 +309,9 @@ album or playlist starts in full) without replacing the queue — everything tha
 was already queued still plays after the selection. Press `q` while the result
 list is focused to instead append the row to the end of the queue without
 changing what is playing. With a row focused, `→` opens an inline details panel:
-songs show artist, album and duration, while albums and playlists list every
-track with their count and total runtime. `↓` enters the track list and
+songs add personnel, recording date and a few facts under the artist, album and
+duration, while albums and playlists list every track with their count and total
+runtime. `↓` enters the track list and
 `↑`/`↓` walk it; `enter` plays the highlighted track and `q` queues it, just
 like a search result. `←` closes the panel, and details are cached for the
 session. `esc` closes, and `ctrl+u` clears the query. In the text box, `←`/`→`

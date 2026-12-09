@@ -47,6 +47,16 @@ they work without any browser.
   it pushes them first when Chrome is closed or reports them as pending.
 - `ytm seek` sets the player's `currentTime`; it accepts seconds (`90`), `m:ss`,
   `h:mm:ss`, relative (`+15`, `-15`) and percentages (`50%`).
+- `ytm info` merges YouTube Music, MusicBrainz and Discogs. A source that is
+  unconfigured or unavailable is listed in `sources`, not raised as an error;
+  Discogs needs `DISCOGS_TOKEN`. Answers persist in
+  `~/Library/Application Support/ytm/song-info.json` (a year, 2000 tracks) and
+  name lookups remember their resolved upload, so repeats do no network work.
+  `--cached` forces that path. In the TUI, `i` opens the song info card (for the
+  playing track, or the queue row the cursor is on) and `→` on a song row shows
+  the same credits inline. While online the TUI walks the whole queue from the
+  playing track to the end, one row at a time, skipping anything already cached
+  and picking up rows appended mid-pass; offline mode never fetches.
 - Exit code 1 plus `{ "error": "…" }` on stderr means failure (`error: …` with
   `--text`).
 
@@ -78,6 +88,11 @@ ytm downloads                     # offline albums/tracks on this device
 ytm sync --status                 # what each profile has, both directions
 ytm sync --to-chrome              # push player-only downloads into Chrome
 
+ytm info "So What"                # who played what, when recorded, notes
+ytm info --artist "Miles Davis"   # narrow a name search
+ytm info                          # the track that is playing
+ytm info --cached                 # answer from the local cache, no network
+
 ytm browser start | stop | status  # headless player lifecycle
 ytm listen                         # Vidami Blue foot pedal → playback
 ytm listen --calibrate             # guided capture of every pedal switch
@@ -93,6 +108,12 @@ ytm doctor
 - "queue X" / "play X next" → `ytm queue add "X"` (appends; there is no
   play-next command, and albums are not queued as a unit).
 - "what's in the queue?" → `ytm queue list`.
+- "who played on this?" / "who plays <instrument> on X?" / "when was X
+  recorded?" → `ytm info "<song>"`; add `--artist` to disambiguate, and omit the
+  query for the current track. Discogs is the instrument-level source and needs
+  `DISCOGS_TOKEN`; MusicBrainz supplies session dates and studios; YouTube Music
+  supplies the album blurb, artist bio and the label's composer/producer
+  delivery credits. Check the `sources` list before claiming a source is silent.
 - "search while the TUI is open" → press `/` there: live results over the
   catalog, library and downloads, in a box over the dimmed player. Filters in
   the query: `s:`/`a:`/`p:` (songs, albums, playlists) as a word of their own,
@@ -100,7 +121,8 @@ ytm doctor
   current item and starts it (albums/playlists in full) without replacing the
   queue. `↓` focuses the result list, where `q` appends the highlighted row to
   the end of the queue without changing playback. `→` opens an inline details
-  panel with every track of an album/playlist; `↓` enters that track list and
+  panel with every track of an album/playlist, or the credits and recording
+  facts of a song; `↓` enters that track list and
   `↑`/`↓` walk it, with `enter`/`q` playing or queueing the highlighted track.
   `←` closes the panel, `↑` past the top returns to typing, and `esc` closes.
   With the result list focused, `D` downloads the highlighted row (or the track

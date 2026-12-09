@@ -47,6 +47,8 @@ export interface PlayerProbe {
   /** A–B section loop (see src/loop.ts): start, and end once it is set. */
   loopA: number | null;
   loopB: number | null;
+  /** Video id behind the player bar, for metadata lookups. */
+  videoId: string | null;
 }
 
 const PROBE = `(()=>{
@@ -98,6 +100,11 @@ const PROBE = `(()=>{
     }
   }catch(e){}
   let buffered=null;
+  let videoId=null;
+  try{
+    const d=document.querySelector('ytmusic-player').getPlayer().getVideoData();
+    videoId=(d&&d.video_id)||null;
+  }catch(e){}
   try{
     if(v&&v.buffered&&v.buffered.length) buffered=Math.max(0,v.buffered.end(v.buffered.length-1)-v.currentTime);
   }catch(e){}
@@ -112,7 +119,7 @@ const PROBE = `(()=>{
     shuffle:label('Shuffle'), repeat:label('Repeat'),
     art:art,
     readyState:v?v.readyState:null, networkState:v?v.networkState:null,
-    buffered, freq, loopA, loopB
+    buffered, freq, loopA, loopB, videoId
   };
 })()`;
 

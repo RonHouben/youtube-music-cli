@@ -200,3 +200,24 @@ export function padStart(s: string, width: number): string {
 export function stripAnsi(s: string): string {
   return s.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '');
 }
+
+/** Greedy word-wrap for plain text; every returned line fits in `width`. */
+export function wrapText(text: string, width: number): string[] {
+  const out: string[] = [];
+  const max = Math.max(1, Math.floor(width));
+  for (const paragraph of text.split(/\n+/)) {
+    let line = '';
+    for (const word of paragraph.split(/\s+/).filter(Boolean)) {
+      if (!line) {
+        line = textWidth(word) <= max ? word : truncate(word, max);
+      } else if (textWidth(line) + 1 + textWidth(word) <= max) {
+        line += ` ${word}`;
+      } else {
+        out.push(line);
+        line = textWidth(word) <= max ? word : truncate(word, max);
+      }
+    }
+    if (line) out.push(line);
+  }
+  return out.length ? out : [''];
+}

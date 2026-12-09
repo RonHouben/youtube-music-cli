@@ -1,4 +1,4 @@
-import { Innertube } from 'youtubei.js';
+import { Innertube, Log } from 'youtubei.js';
 import YTMusic from 'ytmusic-api';
 import { cookieHeader } from './chrome-cookies.js';
 
@@ -30,6 +30,10 @@ const playlistCache = new Map<string, string>();
 
 async function innertube(): Promise<Innertube> {
   if (!innertubePromise) {
+    // The parser warns — with a full stack, for every offending node — about
+    // menus and shelves it cannot parse. That is library internals, and on the
+    // TUI it paints over the player, so keep it quiet unless asked for.
+    if (!process.env.YTM_DEBUG) Log.setLevel(Log.Level.NONE);
     innertubePromise = Innertube.create({ cookie: cookieHeader() });
   }
   return innertubePromise;
@@ -178,6 +182,32 @@ export async function albumDetails(browseId: string): Promise<AlbumDetails> {
       duration: s.duration ? String(s.duration) : undefined,
     })),
   };
+}
+
+/** The shared innertube client, for modules that build on raw browse responses. */
+export async function innertubeClient(): Promise<Innertube> {
+  return innertube();
+}
+
+export interface SongLinks {
+  albumId?: string;
+  album?: string;
+  artistId?: string;
+}
+
+/** Album and artist ids behind a song, when the catalogue links them. */
+export async function songLinks(videoId: string): Promise<SongLinks> {
+  const yt = await scraper();
+  try {
+    const song: any = await yt.getSong(videoId);
+    return {
+      albumId: song?.album?.albumId ?? undefined,
+      album: song?.album?.name ?? undefined,
+      artistId: song?.artist?.artistId ?? undefined,
+    };
+  } catch {
+    return {};
+  }
 }
 
 export async function songById(videoId: string): Promise<SongRef | undefined> {

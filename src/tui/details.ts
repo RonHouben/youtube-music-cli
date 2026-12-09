@@ -8,6 +8,9 @@ import {
   playlistTracks,
   type SongRef,
 } from '../api.js';
+import { readJson, writeJson } from '../cache.js';
+import { formatDate, groupCredits } from '../credits.js';
+import { songInfo } from '../info.js';
 import { parseClock } from '../time.js';
 import { normText, type SearchResult } from './search.js';
 
@@ -19,9 +22,17 @@ export interface DetailTrack {
   videoId: string;
 }
 
+/** A non-track line in the detail panel: recording facts and personnel. */
+export interface DetailLine {
+  text: string;
+  tone?: 'meta' | 'credit' | 'fact' | 'note';
+}
+
 export interface SearchDetail {
   /** Metadata lines shown above the track list. */
   heading: string[];
+  /** Lines shown under the heading, before any tracks. */
+  lines?: DetailLine[];
   tracks: DetailTrack[];
 }
 
@@ -88,12 +99,137 @@ export function detailKey(result: SearchResult): string {
   return fallback;
 }
 
-export async function loadSearchDetail(result: SearchResult): Promise<SearchDetail> {
+/** Personnel and recording facts for a song row, however far the lookup gets. */
+async function songLines(
+  result: SearchResult,
+  opts: { cacheOnly?: boolean } = {},
+): Promise<DetailLine[]> {
+  if (!result.videoId) return [];
+  let info: Awaited<ReturnType<typeof songInfo>>;
+  try {
+    info = await songInfo(
+      {
+        videoId: result.videoId,
+        title: result.title,
+        artist: result.byline,
+        album: result.album,
+      },
+      { cacheOnly: opts.cacheOnly },
+    );
+  } catch (e) {
+    return [{ text: `credits unavailable: ${e instanceof Error ? e.message : String(e)}`, tone: 'note' }];
+  }
+
+  const lines: DetailLine[] = [];
+  const rec = info.recording;
+  const recorded = formatDate(rec?.date);
+  if (recorded || rec?.studio) {
+    const where = rec?.studio ? ` · ${rec.studio}` : '';
+    lines.push({ text: `Recorded ${recorded ?? 'date unknown'}${where}`, tone: 'meta' });
+  }
+
+  // The panel is inline, so long sessions get a cap and an overflow line; the
+  // `i` card on the player shows the whole list.
+  const groups = groupCredits(info.credits);
+  const cap = 12;
+  for (const group of groups.slice(0, cap)) {
+    const label = group.detail ? `${group.role} · ${group.detail}` : group.role;
+    lines.push({ text: `${label} — ${group.names.join(', ')}`, tone: 'credit' });
+  }
+  if (groups.length > cap) {
+    lines.push({ text: `… ${groups.length - cap} more (press i on the player)`, tone: 'note' });
+  }
+
+  for (const fact of info.notes.filter((n) => n.kind === 'fact').slice(0, 3)) {
+    lines.push({ text: `★ ${fact.text}`, tone: 'fact' });
+  }
+  if (!lines.length) lines.push({ text: 'no credits found', tone: 'note' });
+  return lines;
+}
+
+export interface DetailOptions {
+  /** Never touch the network; answer from the caches only. */
+  cacheOnly?: boolean;
+  /** Set false to leave the detail cache untouched (tests). */
+  cache?: boolean;
+}
+
+/*
+ * Album and playlist expansions cost a browse request each, and their track
+ * lists do not change, so they are kept on disk next to the song cache. Songs
+ * have their own persistent entry in src/info.ts and are not duplicated here.
+ */
+const DETAIL_FILE = 'search-details.json';
+const DETAIL_VERSION = 1;
+const DETAIL_TTL = 30 * 24 * 60 * 60 * 1000;
+
+interface DetailStore {
+  version: number;
+  entries: Record<string, { at: number; data: SearchDetail }>;
+}
+
+function readDetailStore(): DetailStore {
+  const store = readJson<DetailStore>(DETAIL_FILE, {
+    version: DETAIL_VERSION,
+    entries: {},
+  });
+  return store.version === DETAIL_VERSION ? store : { version: DETAIL_VERSION, entries: {} };
+}
+
+function cachedDetail(key: string): SearchDetail | undefined {
+  const hit = readDetailStore().entries[key];
+  if (!hit || Date.now() - hit.at > DETAIL_TTL) return undefined;
+  return hit.data;
+}
+
+function storeDetail(key: string, data: SearchDetail): void {
+  const store = readDetailStore();
+  store.entries[key] = { at: Date.now(), data };
+  const all = Object.entries(store.entries);
+  if (all.length > 500) {
+    all.sort((a, b) => a[1].at - b[1].at);
+    for (const [old] of all.slice(0, all.length - 500)) delete store.entries[old];
+  }
+  writeJson(DETAIL_FILE, store);
+}
+
+export async function loadSearchDetail(
+  result: SearchResult,
+  opts: DetailOptions = {},
+): Promise<SearchDetail> {
+  // A song's credits belong to the track cache, not the page cache.
+  if (result.kind === 'song') return buildDetail(result, opts);
+
+  const key = detailKey(result);
+  if (opts.cache !== false) {
+    const hit = cachedDetail(key);
+    if (hit) return hit;
+  }
+  if (opts.cacheOnly) {
+    return {
+      heading: [result.title],
+      lines: [{ text: 'offline: not cached yet', tone: 'note' }],
+      tracks: [],
+    };
+  }
+  const detail = await buildDetail(result, opts);
+  if (opts.cache !== false) storeDetail(key, detail);
+  return detail;
+}
+
+async function buildDetail(
+  result: SearchResult,
+  opts: DetailOptions = {},
+): Promise<SearchDetail> {
   if (result.kind === 'song') {
     const heading = [result.byline, formatDuration(result.meta), result.album]
       .filter(Boolean)
       .join(' · ');
-    return { heading: [heading || result.title], tracks: [] };
+    return {
+      heading: [heading || result.title],
+      lines: await songLines(result, opts),
+      tracks: [],
+    };
   }
 
   if (result.kind === 'album') {

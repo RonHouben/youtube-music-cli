@@ -25,6 +25,8 @@ import {
   stopHeadless,
 } from './cdp.js';
 import { Client, type Backend } from './client.js';
+import { formatDate, groupCredits, type SongInfo, type SourceStatus } from './credits.js';
+import { songInfo } from './info.js';
 import {
   DEFAULT_MAP,
   DEFAULT_MAP_SHIFT,
@@ -44,6 +46,7 @@ import { chromeProfileInUse, diffDownloads, syncChromeDownloads } from './sync.j
 import { downloadTarget } from './download.js';
 import { runTui } from './tui/app.js';
 import { parseVisualizerChoice, VISUALIZER_CHOICES } from './tui/mood.js';
+import { wrapText } from './tui/term.js';
 
 function backendFromArgv(): Backend {
   const argv = process.argv.slice(2);
@@ -80,6 +83,61 @@ const fail = (e: unknown): never => {
 
 const clock = (seconds: number) =>
   `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+
+/** How one source reads in the `--text` view. */
+function sourceLine(source: SourceStatus): string {
+  if (source.ok) return `${source.name} ✓`;
+  const detail = source.detail ?? '';
+  if (/^(set |disabled|offline)/.test(detail)) return `${source.name} · ${detail}`;
+  return `${source.name} ✗${detail ? ` ${detail}` : ''}`;
+}
+
+/** The `--text` view of a `SongInfo`. */
+function renderSongInfo(info: SongInfo): string {
+  const lines: string[] = [];
+  const track = info.track;
+  lines.push(`${track.title}${track.artist ? ` — ${track.artist}` : ''}`);
+
+  const albumLine = [
+    info.album?.title ?? track.album,
+    info.album?.year,
+    info.album?.label &&
+      `${info.album.label}${info.album.catalog ? ` (${info.album.catalog})` : ''}`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  if (albumLine) lines.push(albumLine);
+
+  const recorded = formatDate(info.recording?.date);
+  if (recorded || info.recording?.studio) {
+    const where = info.recording?.studio ? ` at ${info.recording.studio}` : '';
+    lines.push('', `Recorded  ${recorded ?? 'unknown date'}${where}`);
+  }
+
+  if (info.credits.length) {
+    lines.push('', 'PERSONNEL');
+    const groups = groupCredits(info.credits);
+    const labels = groups.map((g) => (g.detail ? `${g.role} · ${g.detail}` : g.role));
+    const width = Math.min(22, Math.max(4, ...labels.map((l) => l.length)));
+    groups.forEach((group, i) => {
+      lines.push(`  ${labels[i].padEnd(width)}  ${group.names.join(', ')}`);
+    });
+  }
+
+  if (info.notes.length) {
+    lines.push('', 'NOTES');
+    for (const note of info.notes) {
+      for (const [i, line] of wrapText(note.text, 74).entries()) {
+        lines.push(`  ${i === 0 ? (note.kind === 'fact' ? '★' : '▸') : ' '} ${line}`);
+      }
+      lines.push('');
+    }
+    if (lines[lines.length - 1] === '') lines.pop();
+  }
+
+  lines.push('', `SOURCES  ${info.sources.map(sourceLine).join('  ')}`);
+  return lines.join('\n');
+}
 
 // ---------------------------------------------------------------- offline
 const offlineMode = () =>
@@ -324,6 +382,58 @@ program.command('now').description('show the current track').action(async () => 
     fail(e);
   }
 });
+
+program
+  .command('info [query]')
+  .description('who played on a song, when it was recorded, and background notes')
+  .option('--video <id>', 'look up this video id instead of searching a name')
+  .option('--artist <name>', 'narrow a name search by artist')
+  .option('--refresh', 'ignore the cached answer and ask every source again')
+  .option('--cached', 'answer from the cache only, without touching the network')
+  .option('--no-discogs', 'skip Discogs')
+  .option('--no-musicbrainz', 'skip MusicBrainz')
+  .action(
+    async (
+      query: string | undefined,
+      opts: {
+        video?: string;
+        artist?: string;
+        refresh?: boolean;
+        cached?: boolean;
+        discogs?: boolean;
+        musicbrainz?: boolean;
+      },
+    ) => {
+      try {
+        let title = query;
+        let artist = opts.artist;
+        let album: string | undefined;
+        if (!title && !opts.video) {
+          const np = await client.nowPlaying();
+          if (!np.title) throw new Error('nothing playing; give a song name or --video');
+          title = np.title;
+          const parts = (np.byline ?? '')
+            .split('•')
+            .map((p) => p.trim())
+            .filter(Boolean);
+          artist ??= parts[0];
+          album = parts[1];
+        }
+        const info = await songInfo(
+          { videoId: opts.video, title, artist, album },
+          {
+            refresh: opts.cached ? false : opts.refresh,
+            cacheOnly: opts.cached,
+            discogs: opts.discogs,
+            musicbrainz: opts.musicbrainz,
+          },
+        );
+        out(info, renderSongInfo(info));
+      } catch (e) {
+        fail(e);
+      }
+    },
+  );
 
 program.command('like').description('like the current track').action(async () => {
   try {

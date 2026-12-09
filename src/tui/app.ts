@@ -3,6 +3,8 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { emitKeypressEvents, type Key } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import type { Client } from '../client.js';
+import { formatDate, groupCredits, type SongInfo } from '../credits.js';
+import { cachedSongIds, songInfo } from '../info.js';
 import {
   albumPlaylistId,
   libraryAlbums,
@@ -69,6 +71,7 @@ import {
   lerpHex,
   textWidth,
   truncate,
+  wrapText,
   type ColorMode,
   type Style,
 } from './term.js';
@@ -104,7 +107,7 @@ interface DetailView {
 interface DetailRow {
   text: string;
   duration?: string;
-  tone: 'meta' | 'track' | 'note';
+  tone: 'meta' | 'track' | 'note' | 'credit' | 'fact';
   /** Index into the detail's track list, set on selectable track rows. */
   trackIndex?: number;
 }
@@ -133,6 +136,54 @@ interface SearchState {
   seq: number;
   ranQuery: string;
 }
+
+/** The `i` card: credits and facts for whatever the player is on. */
+interface InfoView {
+  status: 'closed' | 'loading' | 'ready' | 'error';
+  /** Track the view belongs to, so a late answer for an earlier track is dropped. */
+  key: string;
+  /** True when the card follows the queue selection rather than the player. */
+  queued?: boolean;
+  data?: SongInfo;
+  error?: string;
+  scroll: number;
+}
+
+/** Which track `i` should describe: the selected queue row, else what plays. */
+export interface InfoTarget {
+  videoId?: string;
+  title?: string;
+  byline?: string;
+  queued: boolean;
+}
+
+export function infoTarget(
+  items: Array<{ videoId: string | null; title: string; byline: string; current: boolean }>,
+  selected: number,
+  playing: { videoId: string | null; title: string | null; byline: string | null } | null,
+): InfoTarget | null {
+  const row = items[selected];
+  if (row && !row.current) {
+    return {
+      videoId: row.videoId ?? undefined,
+      title: row.title,
+      byline: row.byline,
+      queued: true,
+    };
+  }
+  if (playing?.title || playing?.videoId) {
+    return {
+      videoId: playing.videoId ?? undefined,
+      title: playing.title ?? undefined,
+      byline: playing.byline ?? undefined,
+      queued: false,
+    };
+  }
+  return null;
+}
+
+/** Tone of one line inside the `i` card. */
+type InfoTone = 'title' | 'section' | 'meta' | 'credit' | 'fact' | 'note';
 
 /** Text-field keys in the search box: arrows, Home/End and the usual Emacs/⌥ chords. */
 function inputKey(name: string, key: Key): EditKey | null {
@@ -169,9 +220,9 @@ function inputKey(name: string, key: Key): EditKey | null {
 type Tone = 'info' | 'ok' | 'alert';
 
 const keys =
-  'space play/pause  n/p track  <-> seek  l like  s shuffle  r repeat  j/k queue  enter play  / search  o online/offline  v vis  a auto  q quit';
+  'space play/pause  n/p track  <-> seek  l like  s shuffle  r repeat  j/k queue  enter play  / search  i info  o online/offline  v vis  a auto  q quit';
 const keysMedium =
-  'space play  n/p skip  <-> seek  s shuf  r rep  j/k  / search  o off/on  v vis  a auto  q quit';
+  'space play  n/p skip  <-> seek  s shuf  r rep  j/k  / search  i info  o off/on  v vis  a auto  q quit';
 const keysShort = 'space play  n/p skip  <->  / find  o off/on  v vis  a auto  q quit';
 
 /** First queue row worth showing: the current item, hiding already-played rows. */
@@ -219,6 +270,36 @@ export function nextDownloaded(
     if (has(items[i].videoId)) return i;
   }
   return null;
+}
+
+export type InfoKeyAction = 'close' | 'up' | 'down' | 'top' | 'quit' | null;
+
+/** What a key does while the song info card is open. Escape arrives as
+ * `escape` from readline; both spellings are accepted so the card always
+ * closes with `esc`.
+ */
+export function infoKeyAction(name: string): InfoKeyAction {
+  switch (name) {
+    case 'escape':
+    case 'esc':
+    case 'i':
+    case 'return':
+    case 'enter':
+    case 'left':
+      return 'close';
+    case 'k':
+    case 'up':
+      return 'up';
+    case 'j':
+    case 'down':
+      return 'down';
+    case 'g':
+      return 'top';
+    case 'q':
+      return 'quit';
+    default:
+      return null;
+  }
 }
 
 function clock(sec: number): string {
@@ -278,6 +359,19 @@ export class Tui {
   private libPlaylists: PlaylistRef[] | null = null;
   private libPromise: Promise<void> | null = null;
   private readonly detailCache = new Map<string, SearchDetail>();
+
+  private info: InfoView = { status: 'closed', key: '', scroll: 0 };
+
+  /** Queue ids waiting to be warmed, in the order they will play. */
+  private prefetchOrder: string[] = [];
+  private readonly prefetchQueued = new Set<string>();
+  /** Ids answered this session: cached on disk, or fetched just now. */
+  private readonly prefetchDone = new Set<string>();
+  /** Ids that failed, and when to try them again. */
+  private readonly prefetchRetry = new Map<string, number>();
+  private prefetching = false;
+  /** Queue shape the current plan was built from. */
+  private prefetchSignature = '';
 
   private readonly search: SearchState = {
     open: false,
@@ -570,6 +664,7 @@ export class Tui {
       try {
         const items = (await this.client.queueItems()) as QueueItem[];
         this.items = items;
+        this.planPrefetch();
         if (this.follow) {
           const at = items.findIndex((i) => i.current);
           this.selected = at >= 0 ? at : clampQueueSelection(items, this.selected);
@@ -1028,6 +1123,8 @@ export class Tui {
     if (this.offline) {
       this.offline = false;
       this.setStatus('online — anything can play', 'ok');
+      this.prefetchSignature = '';
+      this.planPrefetch();
       this.refreshSearch();
       return;
     }
@@ -1089,7 +1186,148 @@ export class Tui {
 
   // ------------------------------------------------------------ search
 
+  /**
+   * Plan a pass over the queue, from what is playing to the end. Re-planned
+   * only when the queue's contents change, so tracks appended mid-pass are
+   * picked up and anything already cached is never queued.
+   */
+  private planPrefetch() {
+    if (this.offline) return;
+    const signature = this.items.map((item) => item.videoId ?? item.title).join('|');
+    if (signature === this.prefetchSignature) return;
+    this.prefetchSignature = signature;
+
+    const cached = cachedSongIds();
+    for (let i = queueStartIndex(this.items); i < this.items.length; i++) {
+      const id = this.items[i].videoId;
+      if (!id || this.prefetchDone.has(id) || this.prefetchQueued.has(id)) continue;
+      if (cached.has(id)) {
+        this.prefetchDone.add(id);
+        continue;
+      }
+      if (Date.now() < (this.prefetchRetry.get(id) ?? 0)) continue;
+      this.prefetchOrder.push(id);
+      this.prefetchQueued.add(id);
+    }
+    void this.drainPrefetch();
+  }
+
+  /** One row at a time, so a long queue never floods the sources. */
+  private async drainPrefetch() {
+    if (this.prefetching) return;
+    this.prefetching = true;
+    try {
+      while (this.prefetchOrder.length) {
+        if (this.offline) break;
+        const id = this.prefetchOrder.shift() as string;
+        this.prefetchQueued.delete(id);
+        if (this.prefetchDone.has(id)) continue;
+        const row = this.items.find((item) => item.videoId === id);
+        if (!row?.videoId) continue;
+        try {
+          await this.fetchRow(row);
+          this.prefetchDone.add(id);
+        } catch {
+          // Back off; a later plan can pick it up again.
+          this.prefetchRetry.set(id, Date.now() + 10 * 60_000);
+        }
+      }
+    } finally {
+      this.prefetching = false;
+    }
+  }
+
+  /** The cursor moved: warm that row next, ahead of the rest of the queue. */
+  private prioritizePrefetch() {
+    if (this.offline) return;
+    const id = this.items[this.selected]?.videoId;
+    if (!id || this.prefetchDone.has(id)) return;
+    if (this.prefetchQueued.has(id)) {
+      const at = this.prefetchOrder.indexOf(id);
+      if (at > 0) {
+        this.prefetchOrder.splice(at, 1);
+        this.prefetchOrder.unshift(id);
+      }
+    } else {
+      this.prefetchOrder.unshift(id);
+      this.prefetchQueued.add(id);
+    }
+    void this.drainPrefetch();
+  }
+
+  private async fetchRow(row: QueueItem): Promise<void> {
+    const [artist, album] = (row.byline ?? '')
+      .split('•')
+      .map((part) => part.trim())
+      .filter(Boolean);
+    await songInfo(
+      { videoId: row.videoId ?? undefined, title: row.title, artist, album },
+      { cacheOnly: false },
+    );
+  }
+
+  /** Open the info card for what the player is on right now. */
+  private openInfo() {
+    const target = infoTarget(this.items, this.selected, this.probe);
+    if (!target) {
+      this.setStatus('nothing playing', 'alert');
+      return;
+    }
+    const [artist, album] = (target.byline ?? '')
+      .split('•')
+      .map((part) => part.trim())
+      .filter(Boolean);
+    const key = target.videoId ?? `q:${target.title ?? ''}`;
+    this.info = { status: 'loading', key, queued: target.queued, scroll: 0 };
+    void songInfo(
+      {
+        videoId: target.videoId,
+        title: target.title,
+        artist,
+        album,
+      },
+      { cacheOnly: this.offline },
+    )
+      .then((data) => {
+        if (this.info.key !== key) return;
+        this.info = { status: 'ready', key, queued: target.queued, data, scroll: 0 };
+      })
+      .catch((e) => {
+        if (this.info.key !== key) return;
+        this.info = {
+          status: 'error',
+          key,
+          queued: target.queued,
+          error: e instanceof Error ? e.message : String(e),
+          scroll: 0,
+        };
+      });
+  }
+
+  private handleInfoKey(name: string) {
+    switch (infoKeyAction(name)) {
+      case 'close':
+        this.info = { status: 'closed', key: '', scroll: 0 };
+        break;
+      case 'up':
+        this.info.scroll = Math.max(0, this.info.scroll - 1);
+        break;
+      case 'down':
+        this.info.scroll += 1;
+        break;
+      case 'top':
+        this.info.scroll = 0;
+        break;
+      case 'quit':
+        this.stop();
+        break;
+      default:
+        break;
+    }
+  }
+
   private openSearch() {
+    this.info = { status: 'closed', key: '', scroll: 0 };
     this.scene.clearPointer();
     this.search.open = true;
     this.search.query = '';
@@ -1287,7 +1525,7 @@ export class Tui {
       return;
     }
     this.search.detail = { key, status: 'loading' };
-    void loadSearchDetail(result)
+    void loadSearchDetail(result, { cacheOnly: this.offline })
       .then((data) => {
         if (this.detailCache.size >= 100) {
           const oldest = this.detailCache.keys().next().value;
@@ -1534,6 +1772,10 @@ export class Tui {
       this.handleSearchKey(str, key);
       return;
     }
+    if (this.info.status !== 'closed') {
+      this.handleInfoKey(key.name ?? str ?? '');
+      return;
+    }
     const name = key.name ?? str ?? '';
     if (name === 'q') {
       this.stop();
@@ -1611,6 +1853,9 @@ export class Tui {
       case 'a':
         this.toggleAutoVisualizer();
         break;
+      case 'i':
+        this.openInfo();
+        break;
       default:
         break;
     }
@@ -1660,6 +1905,8 @@ export class Tui {
     this.selected = moveQueueSelection(this.items, this.selected, delta);
     // Browsing away pauses auto-follow; coming back to the current row resumes it.
     this.follow = Boolean(this.items[this.selected]?.current);
+    // Warm whatever the user just highlighted, ahead of the rest of the queue.
+    this.prioritizePrefetch();
   }
 
   /** First queue row worth drawing: what is playing now, not what has played. */
@@ -1689,6 +1936,7 @@ export class Tui {
     this.drawBody();
     this.drawFooter();
     if (this.search.open) this.drawSearchModal();
+    else if (this.info.status !== 'closed') this.drawInfoCard();
     this.flush();
   }
 
@@ -1844,6 +2092,137 @@ export class Tui {
     this.drawSearch(x + 1, y + 1, w - 2, h - 2);
   }
 
+  /** The `i` card's text, already wrapped to the card's inner width. */
+  private infoLines(width: number): { text: string; tone: InfoTone }[] {
+    const info = this.info;
+    if (info.status === 'loading') return [{ text: 'looking up credits…', tone: 'note' }];
+    if (info.status === 'error') {
+      return [{ text: `could not load info: ${info.error ?? 'unknown error'}`, tone: 'note' }];
+    }
+    const data = info.data;
+    if (!data) return [{ text: 'no info', tone: 'note' }];
+
+    const lines: { text: string; tone: InfoTone }[] = [];
+    lines.push({ text: data.track.title, tone: 'title' });
+
+    const albumBits = [data.album?.title ?? data.track.album, data.album?.year, data.album?.label]
+      .filter(Boolean);
+    if (albumBits.length) lines.push({ text: albumBits.join(' · '), tone: 'meta' });
+
+    const rec = data.recording;
+    const recorded = formatDate(rec?.date);
+    if (recorded || rec?.studio) {
+      const where = rec?.studio ? ` · ${rec.studio}` : '';
+      lines.push({ text: `Recorded ${recorded ?? 'date unknown'}${where}`, tone: 'meta' });
+    }
+
+    if (data.credits.length) {
+      lines.push({ text: '', tone: 'note' });
+      lines.push({ text: 'PERSONNEL', tone: 'section' });
+      const groups = groupCredits(data.credits);
+      const labels = groups.map((g) => (g.detail ? `${g.role} · ${g.detail}` : g.role));
+      const roleWidth = Math.min(18, Math.max(...labels.map((l) => l.length)));
+      groups.forEach((group, i) => {
+        const prefix = `  ${labels[i].padEnd(roleWidth)}  `;
+        const wrapped = wrapText(group.names.join(', '), Math.max(8, width - prefix.length));
+        wrapped.forEach((text, row) => {
+          lines.push({
+            text: `${row === 0 ? prefix : ' '.repeat(prefix.length)}${text}`,
+            tone: 'credit',
+          });
+        });
+      });
+    }
+
+    if (data.notes.length) {
+      lines.push({ text: '', tone: 'note' });
+      lines.push({ text: 'NOTES', tone: 'section' });
+      for (const note of data.notes) {
+        const mark = note.kind === 'fact' ? '★' : '▸';
+        for (const [row, text] of wrapText(note.text, Math.max(8, width - 4)).entries()) {
+          lines.push({
+            text: `  ${row === 0 ? mark : ' '} ${text}`,
+            tone: note.kind === 'fact' ? 'fact' : 'meta',
+          });
+        }
+      }
+    }
+
+    lines.push({ text: '', tone: 'note' });
+    lines.push({
+      text: `Sources: ${data.sources
+        .map((s) => `${s.name}${s.ok ? '' : ` (${s.detail})`}`)
+        .join(' · ')}`,
+      tone: 'note',
+    });
+    return lines;
+  }
+
+  /** Full-screen-adjacent card over the dimmed player: credits and facts. */
+  private drawInfoCard() {
+    this.canvas.dim(0.6);
+    const { x, y, w, h } = modalRect(this.w, this.h);
+    if (w < 12 || h < 6) return;
+    this.canvas.clip(x, y, w, h);
+
+    const base = '#1b1510';
+    const border = fg(THEME.amber, { bg: base });
+    const right = x + w - 1;
+    const bottom = y + h - 1;
+    for (let row = 0; row < h; row++) this.canvas.fill(x, y + row, w, ' ', { bg: base });
+    this.canvas.hline(x + 1, y, w - 2, '─', border);
+    this.canvas.hline(x + 1, bottom, w - 2, '─', border);
+    this.canvas.vline(x, y + 1, h - 2, '│', border);
+    this.canvas.vline(right, y + 1, h - 2, '│', border);
+    this.canvas.set(x, y, '╭', border);
+    this.canvas.set(right, y, '╮', border);
+    this.canvas.set(x, bottom, '╰', border);
+    this.canvas.set(right, bottom, '╯', border);
+    this.canvas.text(
+      x + 2,
+      y,
+      this.info.queued ? ' Song info · queued ' : ' Song info ',
+      fg(THEME.amberBright, { bg: base, bold: true }),
+    );
+
+    const inner = w - 4;
+    const lines = this.infoLines(inner);
+    const bodyH = h - 2;
+    const maxScroll = Math.max(0, lines.length - bodyH);
+    const scroll = Math.min(this.info.scroll, maxScroll);
+    this.info.scroll = scroll;
+
+    lines.slice(scroll, scroll + bodyH).forEach((line, i) => {
+      const color =
+        line.tone === 'title'
+          ? THEME.amberBright
+          : line.tone === 'section'
+            ? THEME.amber
+            : line.tone === 'fact'
+              ? THEME.violet
+              : line.tone === 'credit'
+                ? THEME.text
+                : line.tone === 'note'
+                  ? THEME.faint
+                  : THEME.muted;
+      this.canvas.text(
+        x + 2,
+        y + 1 + i,
+        truncate(line.text, inner),
+        fg(color, { bg: base, bold: line.tone === 'title' || line.tone === 'section' }),
+      );
+    });
+
+    const help = ' i/esc close · j/k scroll ';
+    this.canvas.text(x + 2, bottom, help, fg(THEME.faint, { bg: base, dim: true }));
+    if (lines.length > bodyH) {
+      const hint = ` ${scroll + 1}-${Math.min(lines.length, scroll + bodyH)}/${lines.length} `;
+      if (w > textWidth(help) + hint.length + 8) {
+        this.canvas.text(right - 1 - hint.length, bottom, hint, fg(THEME.muted, { bg: base }));
+      }
+    }
+  }
+
   /** Lines shown under an expanded result. */
   private detailRows(result: SearchResult): DetailRow[] {
     const detail = this.search.detail;
@@ -1868,6 +2247,9 @@ export class Tui {
       .filter(Boolean)
       .join(' · ');
     if (flags) rows.push({ text: flags, tone: 'meta' });
+    for (const line of data.lines ?? []) {
+      rows.push({ text: line.text, tone: line.tone ?? 'meta' });
+    }
     data.tracks.forEach((track, i) => {
       rows.push({
         text: `${this.downloaded(track.videoId) ? '💾 ' : ''}${i + 1}. ${track.title}`,
@@ -2131,7 +2513,13 @@ export class Tui {
     const durW = row.duration ? textWidth(row.duration) : 0;
     const textW = Math.max(4, right - left - (durW ? durW + 1 : 0));
     const color =
-      row.tone === 'track' ? THEME.muted : row.tone === 'note' ? THEME.faint : THEME.text;
+      row.tone === 'track'
+        ? THEME.muted
+        : row.tone === 'note'
+          ? THEME.faint
+          : row.tone === 'fact'
+            ? THEME.violet
+            : THEME.text;
     this.canvas.text(
       left,
       rowY,
