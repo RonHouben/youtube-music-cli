@@ -247,12 +247,23 @@ test('visualizer modes cross-fade into each other', () => {
   const freq = new Array(128).fill(0).map((_, i) => Math.max(0, 200 - i * 2));
   const wave = new Array(128).fill(0).map((_, i) => Math.round(128 + Math.sin(i / 4) * 90));
 
+  // The visualizer advances its particle systems from inside draw(), as the
+  // app does each frame. Draw every tick so the fade sees live, moving dots
+  // rather than a single frame of a system that has not been stepped yet.
+  const frame = () => scene.draw(new Canvas(60, 24), 0, 0, 60, 24);
+
   scene.setMode('bars', { morph: false });
-  for (let i = 0; i < 10; i++) scene.update(0.05, freq, true, wave, wave, wave);
+  for (let i = 0; i < 10; i++) {
+    scene.update(0.05, freq, true, wave, wave, wave);
+    frame();
+  }
 
   scene.setMode('dots', { duration: 1 });
   assert.ok(scene.morphing);
-  for (let i = 0; i < 12; i++) scene.update(0.05, freq, true, wave, wave, wave);
+  for (let i = 0; i < 12; i++) {
+    scene.update(0.05, freq, true, wave, wave, wave);
+    frame();
+  }
   const mid = new Canvas(60, 24);
   scene.draw(mid, 0, 0, 60, 24);
   const blocks = mid.cells.filter((cell) =>
