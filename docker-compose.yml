@@ -1,0 +1,8 @@
+services:
+  ytm-demo:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    expose:
+      - "7681"

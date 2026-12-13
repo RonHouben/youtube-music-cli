@@ -1,0 +1,7 @@
+node_modules/
+dist/
+dist-release/
+.git/
+native/hid-listen
+*.log
+.DS_Store
