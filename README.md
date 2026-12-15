@@ -247,7 +247,9 @@ with the track that is playing and everything still upcoming; tracks that have
 already played drop off, so it stays a queue instead of growing into a history.
 Move the selection with `j`/`k` and play it with `enter`, or hover the queue
 pane and use the mouse wheel or trackpad to scroll it; scrolling back to the
-current row resumes following playback.
+current row resumes following playback. Press `x` to mark rows (it advances to
+the next row so you can mark several), then `d` to remove all marked rows; with
+nothing marked, `d` removes just the highlighted row. `esc` clears the marks.
 
 ```bash
 ytm tui                # 30 fps
@@ -278,6 +280,9 @@ check off.
 | `l` | like / unlike |
 | `s` / `r` | shuffle / cycle repeat |
 | `j` / `k` | move in the queue |
+| `x` | mark / unmark the selected queue item |
+| `d` | remove marked queue items, or the selected one |
+| `esc` | clear marked queue items |
 | `enter` | play the selected queue item |
 | `/` | search the catalog, your library and downloads |
 | `D` | download the highlighted search result (with the result list focused) |

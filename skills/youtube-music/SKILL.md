@@ -157,7 +157,8 @@ command fails and names the profile that does have them.
 - While the TUI runs, `i` opens the song info card (j/k scroll, i/esc close) and
   `→` on a search result shows a song's credits inline.
 - "Open a player in the terminal" / "show a visualizer" → `ytm tui` (interactive;
-  only in a real terminal). Keys: space, n/p, ←/→, l, s, r, j/k, enter,
+  only in a real terminal). Keys: space, n/p, ←/→, l, s, r, j/k, x (mark queue
+  row), d (remove marked/highlighted queue row), esc (clear marks), enter,
   v/shift+v (visualizer styles), a (auto visualizer on/off), `/` (search),
   o (offline), q; `--vis auto|<mode>` picks the starting style. The queue pane
   hides tracks that already played and follows the current one; the mouse wheel

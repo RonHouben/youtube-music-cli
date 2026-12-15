@@ -107,7 +107,7 @@ export class Client {
     }
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      await sleep(300);
+      await sleep(120);
       try {
         if (await this.tab.js<boolean>(readyJs)) return true;
       } catch {
@@ -719,6 +719,30 @@ export class Client {
     );
   }
 
+  /** Remove queue slots by their player queue index; indices stay valid in any order. */
+  async removeQueueItems(indices: number[]): Promise<{ removed: number; remaining: number }> {
+    const wanted = [...new Set(indices.map((i) => Math.floor(i)))].filter((i) => i >= 0);
+    if (!wanted.length) return { removed: 0, remaining: await this.queueSize() };
+    wanted.sort((a, b) => b - a);
+    return (
+      (await this.tab.js<{ removed: number; remaining: number }>(
+        `(()=>{
+          const app=document.querySelector('ytmusic-app');
+          const q=app&&app.queue;
+          if(!q) return {removed:0,remaining:-1};
+          const before=q.getItems().length;
+          for(const idx of ${JSON.stringify(wanted)}){
+            const items=q.getItems();
+            if(idx<0||idx>=items.length) continue;
+            try{ q.removeItem(items[idx]); }catch(e){}
+          }
+          const remaining=q.getItems().length;
+          return {removed:Math.max(0,before-remaining),remaining};
+        })()`,
+      )) ?? { removed: 0, remaining: -1 }
+    );
+  }
+
   /**
    * Opens the action menu of the best-matching row on the current page.
    * Shared by "Add to queue" and "Download" so both pick the same row.
@@ -1281,29 +1305,36 @@ export class Client {
       const clicked = await this.tab
         .js<boolean>(
           `(async()=>{
-            const sleep=(ms)=>new Promise((r)=>setTimeout(r,ms));
+            const wait=(ms)=>new Promise((r)=>setTimeout(r,ms));
             const h=document.querySelector('ytmusic-responsive-header-renderer,ytmusic-detail-header-renderer');
             if(!h) return false;
             const btn=h.querySelector('ytmusic-menu-renderer button[aria-label="Action menu"]')||h.querySelector('ytmusic-menu-renderer button');
             if(!btn) return false;
+            const app=document.querySelector('ytmusic-app');
+            if(app) app.dispatchEvent(new CustomEvent('yt-close-popup-action',{bubbles:true,composed:true}));
             btn.click();
-            await sleep(500);
-            const popups=[...document.querySelectorAll('ytmusic-menu-popup-renderer')].filter((p)=>p.getBoundingClientRect().width>0);
-            const popup=popups[popups.length-1];
-            if(!popup) return false;
-            const items=[...popup.querySelectorAll('tp-yt-paper-item,ytmusic-menu-service-item-renderer,ytmusic-menu-navigation-item-renderer')];
-            const target=items.find((e)=>(e.innerText||'').trim().toLowerCase().includes(${JSON.stringify(label.toLowerCase())}));
-            if(!target) return false;
-            target.click();
-            return true;
+            // The menu mounts asynchronously; poll instead of waiting a fixed
+            // half second for it to appear.
+            const deadline=Date.now()+1200;
+            while(Date.now()<deadline){
+              const popups=[...document.querySelectorAll('ytmusic-menu-popup-renderer')].filter((p)=>p.getBoundingClientRect().width>0);
+              const popup=popups[popups.length-1];
+              if(popup){
+                const items=[...popup.querySelectorAll('tp-yt-paper-item,ytmusic-menu-service-item-renderer,ytmusic-menu-navigation-item-renderer')];
+                const target=items.find((e)=>(e.innerText||'').trim().toLowerCase().includes(${JSON.stringify(label.toLowerCase())}));
+                if(target){ target.click(); return true; }
+              }
+              await wait(40);
+            }
+            return false;
           })()`,
         )
         .catch(() => false);
       if (!clicked) continue;
 
-      for (let i = 0; i < 15; i++) {
-        await sleep(200);
+      for (let i = 0; i < 30; i++) {
         if ((await this.queueSize()) > before) return { added: true, row: 'header' };
+        await sleep(100);
       }
     }
 
@@ -1340,11 +1371,11 @@ export class Client {
       }
 
       // The queue grows asynchronously; poll instead of comparing immediately.
-      for (let i = 0; i < 12; i++) {
-        await sleep(200);
+      for (let i = 0; i < 24; i++) {
         if ((await this.queueSize()) > before) {
           return { added: true, row: opened.text ?? null };
         }
+        await sleep(100);
       }
     }
 

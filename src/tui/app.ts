@@ -95,6 +95,13 @@ interface QueueItem {
   length: string | null;
   current: boolean;
   videoId: string | null;
+  /** Shown immediately while the browser queue catches up. */
+  pending?: boolean;
+}
+
+interface PendingQueueJob {
+  id: number;
+  rows: QueueItem[];
 }
 
 interface DetailView {
@@ -220,10 +227,10 @@ function inputKey(name: string, key: Key): EditKey | null {
 type Tone = 'info' | 'ok' | 'alert';
 
 const keys =
-  'space play/pause  n/p track  <-> seek  l like  s shuffle  r repeat  j/k queue  enter play  / search  i info  o online/offline  v vis  a auto  q quit';
+  'space play/pause  n/p track  <-> seek  l like  s shuffle  r repeat  j/k queue  x mark  d remove  enter play  / search  i info  o online/offline  v vis  a auto  q quit';
 const keysMedium =
-  'space play  n/p skip  <-> seek  s shuf  r rep  j/k  / search  i info  o off/on  v vis  a auto  q quit';
-const keysShort = 'space play  n/p skip  <->  / find  o off/on  v vis  a auto  q quit';
+  'space play  n/p skip  <-> seek  s shuf  r rep  j/k  x mark  d remove  / search  i info  o off/on  q quit';
+const keysShort = 'space play  n/p skip  / find  x mark  d remove  o off/on  q quit';
 
 /** First queue row worth showing: the current item, hiding already-played rows. */
 export function queueStartIndex(items: Array<{ current: boolean }>): number {
@@ -409,6 +416,12 @@ export class Tui {
   private h = 24;
   private timer: NodeJS.Timeout | null = null;
   private lastQueueAt = 0;
+  /** Actions run one at a time instead of dropping presses while busy. */
+  private actionChain: Promise<void> = Promise.resolve();
+  private pendingQueue: PendingQueueJob[] = [];
+  private pendingQueueSeq = 0;
+  /** Queue row positions marked for a batch removal. */
+  private marked = new Set<number>();
   private lastWheelAt = 0;
   private seekQueue = 0;
   private seekRunning = false;
@@ -477,7 +490,14 @@ export class Tui {
   private queuePane(): { x: number; w: number; top: number; h: number } | null {
     const top = BODY_TOP;
     const h = this.h - BODY_TOP - 1;
-    if (!this.showQueue || !this.items.length || this.w < 72 || h <= 2) return null;
+    if (
+      !this.showQueue ||
+      (!this.items.length && !this.pendingQueue.length) ||
+      this.w < 72 ||
+      h <= 2
+    ) {
+      return null;
+    }
     const w = Math.max(26, Math.min(38, Math.round(this.w * 0.32)));
     return { x: this.w - w, w, top, h };
   }
@@ -662,20 +682,27 @@ export class Tui {
     if (!this.error && now - this.lastQueueAt > 1500) {
       this.lastQueueAt = now;
       try {
-        const items = (await this.client.queueItems()) as QueueItem[];
-        this.items = items;
-        this.planPrefetch();
-        if (this.follow) {
-          const at = items.findIndex((i) => i.current);
-          this.selected = at >= 0 ? at : clampQueueSelection(items, this.selected);
-        } else {
-          this.selected = clampQueueSelection(items, this.selected);
-          // Playback reached the row we were browsing: follow it again.
-          if (items[this.selected]?.current) this.follow = true;
-        }
+        this.applyQueueItems((await this.client.queueItems()) as QueueItem[]);
       } catch {
         /* leave the last queue on screen */
       }
+    }
+  }
+
+  private applyQueueItems(items: QueueItem[]) {
+    this.items = items;
+    const start = queueStartIndex(items);
+    for (const pos of [...this.marked]) {
+      if (pos < start || pos >= items.length) this.marked.delete(pos);
+    }
+    this.planPrefetch();
+    if (this.follow) {
+      const at = items.findIndex((i) => i.current);
+      this.selected = at >= 0 ? at : clampQueueSelection(items, this.selected);
+    } else {
+      this.selected = clampQueueSelection(items, this.selected);
+      // Playback reached the row we were browsing: follow it again.
+      if (items[this.selected]?.current) this.follow = true;
     }
   }
 
@@ -825,19 +852,23 @@ export class Tui {
     this.statusUntil = Date.now() + 3000;
   }
 
-  private async action(label: string | (() => string), fn: () => Promise<unknown>) {
-    if (this.busy) return;
-    this.busy = true;
-    try {
-      await fn();
-      this.setStatus(typeof label === 'function' ? label() : label, 'ok');
-      this.probe = await probePlayer(this.client.tab).catch(() => this.probe);
-      this.lastQueueAt = 0;
-    } catch (e) {
-      this.setStatus(e instanceof Error ? e.message : String(e), 'alert');
-    } finally {
-      this.busy = false;
-    }
+  private action(label: string | (() => string), fn: () => Promise<unknown>): Promise<void> {
+    const run = async () => {
+      this.busy = true;
+      try {
+        await fn();
+        this.setStatus(typeof label === 'function' ? label() : label, 'ok');
+        this.probe = await probePlayer(this.client.tab).catch(() => this.probe);
+        this.lastQueueAt = 0;
+      } catch (e) {
+        this.setStatus(e instanceof Error ? e.message : String(e), 'alert');
+      } finally {
+        this.busy = false;
+      }
+    };
+    const next = this.actionChain.then(run, run);
+    this.actionChain = next.catch(() => {});
+    return next;
   }
 
   // ------------------------------------------------------------ sync
@@ -1700,7 +1731,108 @@ export class Tui {
     if (!result) return;
     const track = this.selectedTrack();
     const target = track ? this.trackResult(result, track) : result;
-    void this.action(`queued ${target.title}`, () => this.queueOnly(target));
+    if (this.offline && !target.downloaded) {
+      this.setStatus(`offline: ${target.title} is not downloaded`, 'alert');
+      return;
+    }
+    const job = this.addPendingQueue(target);
+    // Show the row and the "queued" status straight away; the browser menu
+    // action runs in the background and the optimistic row is reconciled once
+    // the real queue contains it (or removed if the action fails).
+    this.setStatus(`queued ${target.title}`, 'ok');
+    void this.action(`queued ${target.title}`, async () => {
+      try {
+        await this.queueOnly(target);
+        const items = await this.client.queueItems().catch(() => null);
+        if (items) {
+          this.applyQueueItems(items);
+          this.lastQueueAt = Date.now();
+        }
+      } finally {
+        this.pendingQueue = this.pendingQueue.filter((item) => item.id !== job.id);
+      }
+    });
+  }
+
+  /** Rows shown in the queue pane: the real queue followed by pending adds. */
+  private visibleQueueItems(): QueueItem[] {
+    if (!this.pendingQueue.length) return this.items;
+    return [...this.items, ...this.pendingQueue.flatMap((job) => job.rows)];
+  }
+
+  private detailQueueRows(tracks: DetailTrack[], parent: SearchResult): QueueItem[] {
+    const byline = primaryByline(parent.byline) || parent.byline;
+    return tracks.map((track) => ({
+      index: -1,
+      title: track.title,
+      byline: track.artist ?? byline,
+      length: track.duration ?? null,
+      current: false,
+      videoId: track.videoId,
+      pending: true,
+    }));
+  }
+
+  /**
+   * Add optimistic rows for a queue action. Cached album/playlist tracks are
+   * used when present; otherwise a single placeholder is shown and expanded
+   * as soon as the detail lookup arrives.
+   */
+  private addPendingQueue(result: SearchResult): PendingQueueJob {
+    const job: PendingQueueJob = { id: ++this.pendingQueueSeq, rows: [] };
+    if (result.kind === 'song') {
+      job.rows = [
+        {
+          index: -1,
+          title: result.title,
+          byline: primaryByline(result.byline) || result.byline,
+          length: result.meta || null,
+          current: false,
+          videoId: result.videoId ?? null,
+          pending: true,
+        },
+      ];
+    } else {
+      const key = detailKey(result);
+      const detail =
+        this.detailCache.get(key) ??
+        (this.search.detail?.key === key && this.search.detail.status === 'ready'
+          ? this.search.detail.data
+          : undefined);
+      if (detail?.tracks.length) {
+        job.rows = this.detailQueueRows(detail.tracks, result);
+      } else {
+        job.rows = [
+          {
+            index: -1,
+            title: result.title,
+            byline: primaryByline(result.byline) || result.byline,
+            length: null,
+            current: false,
+            videoId: null,
+            pending: true,
+          },
+        ];
+        void loadSearchDetail(result, { cacheOnly: this.offline })
+          .then((data) => {
+            if (!data.tracks.length) return;
+            if (!this.detailCache.has(key)) {
+              if (this.detailCache.size >= 100) {
+                const oldest = this.detailCache.keys().next().value;
+                if (oldest) this.detailCache.delete(oldest);
+              }
+              this.detailCache.set(key, data);
+            }
+            const live = this.pendingQueue.find((item) => item.id === job.id);
+            if (live) live.rows = this.detailQueueRows(data.tracks, result);
+          })
+          .catch(() => {
+            /* keep the album placeholder */
+          });
+      }
+    }
+    this.pendingQueue.push(job);
+    return job;
   }
 
   /** Append a result to the end of the queue; current playback keeps going. */
@@ -1850,6 +1982,17 @@ export class Tui {
         });
         break;
       }
+      case 'x':
+        this.toggleQueueMark();
+        break;
+      case 'd':
+      case 'delete':
+      case 'backspace':
+        this.removeQueueSelection();
+        break;
+      case 'escape':
+        this.clearQueueMarks();
+        break;
       case 'o':
         this.toggleOffline();
         break;
@@ -1917,6 +2060,53 @@ export class Tui {
     this.follow = Boolean(this.items[this.selected]?.current);
     // Warm whatever the user just highlighted, ahead of the rest of the queue.
     this.prioritizePrefetch();
+  }
+
+  /** Mark or unmark the highlighted queue row; marking advances for quick selection. */
+  private toggleQueueMark() {
+    if (!this.items.length) return;
+    const at = Math.max(queueStartIndex(this.items), this.selected);
+    const item = this.items[at];
+    if (!item) return;
+    if (this.marked.has(at)) {
+      this.marked.delete(at);
+      this.setStatus(`unmarked ${item.title}`, 'ok');
+      return;
+    }
+    this.marked.add(at);
+    this.setStatus(`marked ${this.marked.size} — press d to remove`, 'ok');
+    if (at < this.items.length - 1) this.move(1);
+  }
+
+  private clearQueueMarks() {
+    if (!this.marked.size) return;
+    this.marked.clear();
+    this.setStatus('cleared queue selection', 'ok');
+  }
+
+  /** Remove marked rows, or the highlighted row when nothing is marked. */
+  private removeQueueSelection() {
+    if (!this.items.length) return;
+    const positions = this.marked.size
+      ? [...this.marked].sort((a, b) => a - b)
+      : [Math.max(queueStartIndex(this.items), this.selected)];
+    const selectedItems = positions
+      .map((pos) => this.items[pos])
+      .filter((item): item is QueueItem => Boolean(item) && !item.pending);
+    if (!selectedItems.length) return;
+    const slots = [...new Set(selectedItems.map((item) => item.index))].sort((a, b) => b - a);
+    let removed = 0;
+    void this.action(() => `removed ${removed} from queue`, async () => {
+      const res = await this.client.removeQueueItems(slots);
+      if (res.removed <= 0) throw new Error('could not remove from the queue');
+      removed = res.removed;
+      const items = await this.client.queueItems().catch(() => null);
+      if (items) {
+        this.applyQueueItems(items);
+        this.lastQueueAt = Date.now();
+      }
+      this.marked.clear();
+    });
   }
 
   /** First queue row worth drawing: what is playing now, not what has played. */
@@ -2551,11 +2741,11 @@ export class Tui {
   }
 
   private drawQueue(x: number, y: number, w: number, h: number) {
-    const items = this.items;
+    const items = this.visibleQueueItems();
     const start = this.queueStart();
     const shown = Math.max(0, items.length - start);
     this.canvas.text(x + 1, y, 'QUEUE', fg(THEME.amberDim, { bold: true }));
-    const count = `${shown}`;
+    const count = this.marked.size ? `${this.marked.size}✓ ${shown}` : `${shown}`;
     this.canvas.text(x + w - count.length - 1, y, count, fg(THEME.faint));
 
     const lines = h - 1;
@@ -2575,32 +2765,52 @@ export class Tui {
       const rowY = y + 1 + r * perItem;
       const isSel = i === this.selected;
       const isCur = item.current;
+      const isPending = Boolean(item.pending);
+      const isMarked = this.marked.has(i);
       const missing = this.offline && this.offlineTracks !== null && !this.downloaded(item.videoId);
-      const base = missing
-        ? fg(THEME.faint, { dim: true })
-        : isCur
-          ? fg(THEME.amber, { bold: true })
-          : fg(THEME.muted);
+      const base =
+        missing || isPending
+          ? fg(THEME.faint, { dim: true })
+          : isMarked
+            ? fg(THEME.ok, { bold: true })
+            : isCur
+              ? fg(THEME.amber, { bold: true })
+              : fg(THEME.muted);
       const style: Style = isSel ? { ...base, bg: '#33281c' } : base;
       const bg = isSel ? { bg: '#33281c' } : null;
 
-      const marker = isCur ? '▶ ' : '  ';
+      const playMarker = isCur ? '▶' : isPending && !isMarked ? '…' : ' ';
+      const markMarker = isMarked ? '✓' : ' ';
       const len = item.length ?? '';
       const titleW = w - 4 - (len ? len.length + 1 : 0);
       const title = truncate(item.title, Math.max(4, titleW));
       this.canvas.fill(x, rowY, w, ' ', bg);
-      this.canvas.text(x, rowY, marker, style);
+      this.canvas.text(
+        x,
+        rowY,
+        playMarker,
+        isCur ? { fg: THEME.amber, bold: true, ...bg } : style,
+      );
+      this.canvas.text(
+        x + 1,
+        rowY,
+        markMarker,
+        isMarked ? fg(THEME.ok, { bold: true, ...bg }) : style,
+      );
       this.canvas.text(x + 2, rowY, title, style);
       if (len) this.canvas.text(x + w - len.length - 1, rowY, len, isSel ? style : fg(THEME.faint));
 
       if (perItem === 1) continue;
       const artist = primaryByline(item.byline) || item.byline || '';
       if (!artist) continue;
-      const artistBase = missing
-        ? fg(THEME.faint, { dim: true })
-        : isCur
-          ? fg(THEME.amberDim)
-          : fg(THEME.faint);
+      const artistBase =
+        missing || isPending
+          ? fg(THEME.faint, { dim: true })
+          : isMarked
+            ? fg(THEME.ok, { dim: true })
+            : isCur
+              ? fg(THEME.amberDim)
+              : fg(THEME.faint);
       const artistStyle: Style = isSel ? { ...artistBase, bg: '#33281c' } : artistBase;
       const artistY = rowY + 1;
       this.canvas.fill(x, artistY, w, ' ', bg);
