@@ -730,11 +730,25 @@ export class Client {
           const app=document.querySelector('ytmusic-app');
           const q=app&&app.queue;
           if(!q) return {removed:0,remaining:-1};
+          // The player's queue.removeItem() takes the item's queue id (the
+          // watchEndpoint index), not the item object. Grouped entries wrap
+          // it under the primary renderer and carry their own ids.
+          const itemId=(it)=>{
+            const w=it&&it.playlistPanelVideoWrapperRenderer;
+            const r=(it&&it.playlistPanelVideoRenderer)||
+              (w&&((w.primaryRenderer&&w.primaryRenderer.playlistPanelVideoRenderer)||
+                (w.counterpart||[]).map((x)=>x&&x.playlistPanelVideoRenderer).find(Boolean)));
+            const ep=r&&r.navigationEndpoint;
+            const index=ep&&ep.watchEndpoint&&ep.watchEndpoint.index;
+            return typeof index==='number'?String(index):'';
+          };
           const before=q.getItems().length;
           for(const idx of ${JSON.stringify(wanted)}){
             const items=q.getItems();
             if(idx<0||idx>=items.length) continue;
-            try{ q.removeItem(items[idx]); }catch(e){}
+            const id=itemId(items[idx]);
+            if(!id) continue;
+            try{ q.removeItem(id); }catch(e){}
           }
           const remaining=q.getItems().length;
           return {removed:Math.max(0,before-remaining),remaining};

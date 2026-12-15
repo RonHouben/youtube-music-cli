@@ -227,10 +227,10 @@ function inputKey(name: string, key: Key): EditKey | null {
 type Tone = 'info' | 'ok' | 'alert';
 
 const keys =
-  'space play/pause  n/p track  <-> seek  l like  s shuffle  r repeat  j/k queue  x mark  d remove  enter play  / search  i info  o online/offline  v vis  a auto  q quit';
+  'space play/pause  n/p track  <-> seek  l like  s shuffle  r repeat  j/k queue  backspace remove  enter play  / search  i info  o online/offline  v vis  a auto  q quit';
 const keysMedium =
-  'space play  n/p skip  <-> seek  s shuf  r rep  j/k  x mark  d remove  / search  i info  o off/on  q quit';
-const keysShort = 'space play  n/p skip  / find  x mark  d remove  o off/on  q quit';
+  'space play  n/p skip  <-> seek  s shuf  r rep  j/k  backspace remove  / search  i info  o off/on  q quit';
+const keysShort = 'space play  n/p skip  / find  backspace remove  o off/on  q quit';
 
 /** First queue row worth showing: the current item, hiding already-played rows. */
 export function queueStartIndex(items: Array<{ current: boolean }>): number {
@@ -420,8 +420,6 @@ export class Tui {
   private actionChain: Promise<void> = Promise.resolve();
   private pendingQueue: PendingQueueJob[] = [];
   private pendingQueueSeq = 0;
-  /** Queue row positions marked for a batch removal. */
-  private marked = new Set<number>();
   private lastWheelAt = 0;
   private seekQueue = 0;
   private seekRunning = false;
@@ -691,10 +689,6 @@ export class Tui {
 
   private applyQueueItems(items: QueueItem[]) {
     this.items = items;
-    const start = queueStartIndex(items);
-    for (const pos of [...this.marked]) {
-      if (pos < start || pos >= items.length) this.marked.delete(pos);
-    }
     this.planPrefetch();
     if (this.follow) {
       const at = items.findIndex((i) => i.current);
@@ -1982,16 +1976,8 @@ export class Tui {
         });
         break;
       }
-      case 'x':
-        this.toggleQueueMark();
-        break;
-      case 'd':
-      case 'delete':
       case 'backspace':
         this.removeQueueSelection();
-        break;
-      case 'escape':
-        this.clearQueueMarks();
         break;
       case 'o':
         this.toggleOffline();
@@ -2062,42 +2048,14 @@ export class Tui {
     this.prioritizePrefetch();
   }
 
-  /** Mark or unmark the highlighted queue row; marking advances for quick selection. */
-  private toggleQueueMark() {
-    if (!this.items.length) return;
-    const at = Math.max(queueStartIndex(this.items), this.selected);
-    const item = this.items[at];
-    if (!item) return;
-    if (this.marked.has(at)) {
-      this.marked.delete(at);
-      this.setStatus(`unmarked ${item.title}`, 'ok');
-      return;
-    }
-    this.marked.add(at);
-    this.setStatus(`marked ${this.marked.size} — press d to remove`, 'ok');
-    if (at < this.items.length - 1) this.move(1);
-  }
-
-  private clearQueueMarks() {
-    if (!this.marked.size) return;
-    this.marked.clear();
-    this.setStatus('cleared queue selection', 'ok');
-  }
-
-  /** Remove marked rows, or the highlighted row when nothing is marked. */
+  /** Remove the highlighted queue row. */
   private removeQueueSelection() {
     if (!this.items.length) return;
-    const positions = this.marked.size
-      ? [...this.marked].sort((a, b) => a - b)
-      : [Math.max(queueStartIndex(this.items), this.selected)];
-    const selectedItems = positions
-      .map((pos) => this.items[pos])
-      .filter((item): item is QueueItem => Boolean(item) && !item.pending);
-    if (!selectedItems.length) return;
-    const slots = [...new Set(selectedItems.map((item) => item.index))].sort((a, b) => b - a);
+    const item = this.items[Math.max(queueStartIndex(this.items), this.selected)];
+    if (!item || item.pending) return;
     let removed = 0;
     void this.action(() => `removed ${removed} from queue`, async () => {
-      const res = await this.client.removeQueueItems(slots);
+      const res = await this.client.removeQueueItems([item.index]);
       if (res.removed <= 0) throw new Error('could not remove from the queue');
       removed = res.removed;
       const items = await this.client.queueItems().catch(() => null);
@@ -2105,7 +2063,6 @@ export class Tui {
         this.applyQueueItems(items);
         this.lastQueueAt = Date.now();
       }
-      this.marked.clear();
     });
   }
 
@@ -2745,7 +2702,7 @@ export class Tui {
     const start = this.queueStart();
     const shown = Math.max(0, items.length - start);
     this.canvas.text(x + 1, y, 'QUEUE', fg(THEME.amberDim, { bold: true }));
-    const count = this.marked.size ? `${this.marked.size}✓ ${shown}` : `${shown}`;
+    const count = `${shown}`;
     this.canvas.text(x + w - count.length - 1, y, count, fg(THEME.faint));
 
     const lines = h - 1;
@@ -2766,23 +2723,19 @@ export class Tui {
       const isSel = i === this.selected;
       const isCur = item.current;
       const isPending = Boolean(item.pending);
-      const isMarked = this.marked.has(i);
       const missing = this.offline && this.offlineTracks !== null && !this.downloaded(item.videoId);
       const base =
         missing || isPending
           ? fg(THEME.faint, { dim: true })
-          : isMarked
-            ? fg(THEME.ok, { bold: true })
-            : isCur
-              ? fg(THEME.amber, { bold: true })
-              : fg(THEME.muted);
+          : isCur
+            ? fg(THEME.amber, { bold: true })
+            : fg(THEME.muted);
       const style: Style = isSel ? { ...base, bg: '#33281c' } : base;
       const bg = isSel ? { bg: '#33281c' } : null;
 
-      const playMarker = isCur ? '▶' : isPending && !isMarked ? '…' : ' ';
-      const markMarker = isMarked ? '✓' : ' ';
+      const playMarker = isCur ? '▶' : isPending ? '…' : ' ';
       const len = item.length ?? '';
-      const titleW = w - 4 - (len ? len.length + 1 : 0);
+      const titleW = w - 3 - (len ? len.length + 1 : 0);
       const title = truncate(item.title, Math.max(4, titleW));
       this.canvas.fill(x, rowY, w, ' ', bg);
       this.canvas.text(
@@ -2791,13 +2744,7 @@ export class Tui {
         playMarker,
         isCur ? { fg: THEME.amber, bold: true, ...bg } : style,
       );
-      this.canvas.text(
-        x + 1,
-        rowY,
-        markMarker,
-        isMarked ? fg(THEME.ok, { bold: true, ...bg }) : style,
-      );
-      this.canvas.text(x + 2, rowY, title, style);
+      this.canvas.text(x + 1, rowY, title, style);
       if (len) this.canvas.text(x + w - len.length - 1, rowY, len, isSel ? style : fg(THEME.faint));
 
       if (perItem === 1) continue;
@@ -2806,11 +2753,9 @@ export class Tui {
       const artistBase =
         missing || isPending
           ? fg(THEME.faint, { dim: true })
-          : isMarked
-            ? fg(THEME.ok, { dim: true })
-            : isCur
-              ? fg(THEME.amberDim)
-              : fg(THEME.faint);
+          : isCur
+            ? fg(THEME.amberDim)
+            : fg(THEME.faint);
       const artistStyle: Style = isSel ? { ...artistBase, bg: '#33281c' } : artistBase;
       const artistY = rowY + 1;
       this.canvas.fill(x, artistY, w, ' ', bg);

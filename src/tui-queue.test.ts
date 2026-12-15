@@ -97,7 +97,7 @@ test('queue actions are queued instead of dropped and show optimistic rows', asy
   assert.equal(state.items.length, 2);
 });
 
-test('marked queue rows are removed together, and unmarked removes the highlighted row', async () => {
+test('the highlighted queue row is removed, ignoring pending rows', async () => {
   let live = [
     { index: 0, title: 'One', byline: '', length: null, current: true, videoId: 'a' },
     { index: 1, title: 'Two', byline: '', length: null, current: false, videoId: 'b' },
@@ -120,44 +120,38 @@ test('marked queue rows are removed together, and unmarked removes the highlight
   const tui = new Tui(client as never, { offline: true });
   const state = tui as unknown as QueueState & {
     selected: number;
-    marked: Set<number>;
     status: string;
-    toggleQueueMark: () => void;
     removeQueueSelection: () => void;
   };
   state.offlineTracks = new Set();
   state.items = live;
   state.selected = 1;
 
-  state.toggleQueueMark();
-  assert.deepEqual([...state.marked], [1]);
-  assert.equal(state.selected, 2);
-  state.toggleQueueMark();
-  assert.deepEqual([...state.marked], [1, 2]);
-
   state.removeQueueSelection();
   await new Promise((resolve) => setTimeout(resolve, 0));
   await new Promise((resolve) => setTimeout(resolve, 0));
 
-  assert.deepEqual(removed, [[2, 1]]);
-  assert.equal(state.marked.size, 0);
+  assert.deepEqual(removed, [[1]]);
   assert.deepEqual(
     state.items.map((item) => item.title),
-    ['One', 'Four'],
+    ['One', 'Three', 'Four'],
   );
-  assert.equal(state.status, 'removed 2 from queue');
+  assert.equal(state.status, 'removed 1 from queue');
 
-  // With nothing marked, d removes the highlighted row only.
-  state.selected = 1;
+  // The selection stays on the same row after the list shifts up.
+  state.selected = 2;
   state.removeQueueSelection();
   await new Promise((resolve) => setTimeout(resolve, 0));
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.deepEqual(removed, [
-    [2, 1],
-    [1],
-  ]);
+  assert.deepEqual(removed, [[1], [2]]);
   assert.deepEqual(
     state.items.map((item) => item.title),
-    ['One'],
+    ['One', 'Three'],
   );
-});
+
+  // Optimistic rows are not real player slots yet and cannot be removed.
+  state.items = [{ index: 5, title: 'Pending', byline: '', length: null, current: true, videoId: 'p', pending: true }];
+  state.selected = 0;
+  state.removeQueueSelection();
+  assert.deepEqual(removed, [[1], [2]]);
+});;

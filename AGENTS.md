@@ -73,7 +73,7 @@ ytm library albums
 ytm album tracks|state|download|remove|play "Chet Baker Sings"
 ytm playlist list | play "Jazz" | tracks "Jazz"
 ytm queue list | add "Pink Moon"
-# TUI queue: x marks rows, d removes marked (or highlighted), esc clears marks
+# TUI queue: backspace removes the highlighted row
 
 ytm download missing --dry-run
 ytm download missing --limit 10
@@ -105,9 +105,9 @@ ytm doctor
 - "queue X" / "play X next" → `ytm queue add "X"` (appends; there is no
   play-next command, and albums are not queued as a unit).
 - "what's in the queue?" → `ytm queue list`.
-- "remove from the queue" → in the TUI: `x` marks one or more queue rows, `d`
-  removes all marked rows (or just the highlighted row when none are marked),
-  `esc` clears the marks. Rows are removed from YouTube Music's own queue.
+- "remove from the queue" → in the TUI: highlight the queue row with `j`/`k`
+  and press `backspace` to remove it. Rows are removed from YouTube Music's own
+  queue.
 - "who played on this?" / "who plays <instrument> on X?" / "when was X
   recorded?" → `ytm info "<song>"`; add `--artist` to disambiguate, and omit the
   query for the current track. Discogs is the instrument-level source and needs
