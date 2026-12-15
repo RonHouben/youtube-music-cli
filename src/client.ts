@@ -763,7 +763,10 @@ export class Client {
             const m=href?/(?:[?&])v=([A-Za-z0-9_-]+)/.exec(href):null;
             return m?m[1]:null;
           };
-          const rowName=(r)=>norm(((r.innerText||'').split('\\n')[0]||''));
+          const rowName=(r)=>{
+            const line=((r.innerText||'').split('\\n')).map((s)=>s.trim()).find(Boolean);
+            return norm(line||'');
+          };
           const titleMatch=(name)=>{
             const rc=core(name);
             if(!titleCore||!rc) return false;
@@ -780,6 +783,11 @@ export class Client {
               rows=rows.filter((r)=>titleMatch(rowName(r)));
               if(!rows.length) return {ok:false};
             }
+          } else if(titleCore){
+            // Albums/playlists have no video id to anchor them: require a title
+            // match so stale search results cannot supply an unrelated album.
+            rows=rows.filter((r)=>titleMatch(rowName(r)));
+            if(!rows.length) return {ok:false};
           }
           const score=(r)=>{
             const lines=(r.innerText||'').split('\\n').map(norm).filter(Boolean);
@@ -1257,22 +1265,17 @@ export class Client {
     label: 'Play next' | 'Add to queue',
   ): Promise<{ added: boolean; row: string | null }> {
     const before = await this.queueSize();
-    const needle = title.toLowerCase();
-    const byline = artist.toLowerCase();
+    const needle = title.toLowerCase().replace(/\s+/g, ' ').trim();
+    // Match the header's own title line, not just any text on the page. A
+    // stale header from a previous album (even by the same artist) must not
+    // satisfy the wait and receive the queue action.
     const ready =
       `(()=>{const h=document.querySelector('ytmusic-responsive-header-renderer,ytmusic-detail-header-renderer');` +
-      `if(!h) return false; const t=(h.innerText||'').toLowerCase();` +
-      `return t.includes(${JSON.stringify(needle)})` +
-      (byline ? `||t.includes(${JSON.stringify(byline)})` : '') +
-      `;})()`;
+      `if(!h) return false; const line=(h.innerText||'').split('\\n').map((s)=>s.toLowerCase().replace(/\\s+/g,' ').trim()).find(Boolean)||'';` +
+      `return line===${JSON.stringify(needle)};})()`;
 
-    await this.spa({ browseEndpoint: { browseId } }, ready, 15000).catch(() => false);
-    const hasHeader = await this.tab
-      .js<boolean>(
-        "!!document.querySelector('ytmusic-responsive-header-renderer,ytmusic-detail-header-renderer')",
-      )
-      .catch(() => false);
-    if (!hasHeader) return { added: false, row: null };
+    const navigated = await this.spa({ browseEndpoint: { browseId } }, ready, 15000).catch(() => false);
+    if (!navigated) return { added: false, row: null };
 
     for (let attempt = 0; attempt < 2; attempt++) {
       const clicked = await this.tab

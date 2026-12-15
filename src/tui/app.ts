@@ -1651,6 +1651,17 @@ export class Tui {
       return;
     }
 
+    // Offline rows are already in the local store and carry the exact video or
+    // playlist id. Start them directly: page menus and app search need network
+    // results, take many seconds when those are stale, and can pick another row.
+    if (this.offline) {
+      void this.action(`playing ${result.title}`, async () => {
+        await this.playDirect(result);
+        this.follow = true;
+      });
+      return;
+    }
+
     // Preserve what is already queued: insert the selection after the current
     // item, then skip to it. With an empty queue there is nothing to keep.
     if (this.items.length > 0) {

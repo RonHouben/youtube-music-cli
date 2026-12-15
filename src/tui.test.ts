@@ -6,6 +6,7 @@ import { BrailleArt, gridFromPixels } from './tui/art.js';
 import { createMouseFilter } from './tui/mouse.js';
 import { MODES, Visualizer } from './tui/scene.js';
 import {
+  Tui,
   clampQueueSelection,
   moveQueueSelection,
   nextDownloaded,
@@ -529,6 +530,55 @@ test('offline skipping lands on the next downloaded queue row', () => {
   assert.equal(nextDownloaded(items, 3, 1, has), null);
   assert.equal(nextDownloaded(items, 0, -1, has), null);
   assert.equal(nextDownloaded(items, 0, 1, () => false), null);
+});
+
+test('offline album selection plays its local playlist directly', async () => {
+  const calls: string[] = [];
+  const client = {
+    playPlaylist: async (id: string) => {
+      calls.push(`playPlaylist:${id}`);
+      return { title: id };
+    },
+    playVideo: async (id: string) => {
+      calls.push(`playVideo:${id}`);
+      return { title: id };
+    },
+    next: async () => {
+      calls.push('next');
+      return true;
+    },
+    searchPage: async () => {
+      calls.push('searchPage');
+      return true;
+    },
+    playNextPage: async () => {
+      calls.push('playNextPage');
+      return { added: true, row: null };
+    },
+    tab: { js: async () => null },
+  };
+  const tui = new Tui(client as never, { offline: true });
+  const state = tui as unknown as {
+    offlineTracks: Set<string>;
+    offlineAlbums: Set<string>;
+    items: Array<Record<string, unknown>>;
+    playResult: (result: Record<string, unknown>) => void;
+  };
+  state.offlineTracks = new Set<string>();
+  state.offlineAlbums = new Set(['OLAK5uy_bird']);
+  state.items = [{ index: 0, title: 'old', byline: '', length: null, current: true, videoId: 'old' }];
+  state.playResult({
+    kind: 'album',
+    title: 'Bird And Diz',
+    byline: 'Dizzy Gillespie',
+    meta: '',
+    playlistId: 'OLAK5uy_bird',
+    downloaded: true,
+    library: false,
+    score: 0,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(calls, ['playPlaylist:OLAK5uy_bird']);
 });
 
 test('relative seeks clamp to the track', () => {
