@@ -320,6 +320,41 @@ export async function playlistTracks(playlistId: string): Promise<SongRef[]> {
   return (await playlistDetails(playlistId)).tracks;
 }
 
+/**
+ * Name the album behind an album playlist id (OLAK5uy_…). Downloaded albums
+ * that are not in the library carry no title in the downloads view; their
+ * playlist rows still link back to the album page and artist.
+ */
+export async function albumByPlaylistId(playlistId: string): Promise<AlbumRef | undefined> {
+  try {
+    const yt = await innertube();
+    const pl: any = await yt.music.getPlaylist(playlistId);
+    const rows = pl?.contents ?? pl?.items ?? [];
+    for (const row of rows) {
+      let title = '';
+      let artist = '';
+      let browseId = '';
+      for (const col of row?.flex_columns ?? []) {
+        const text = col?.title?.text ?? col?.title?.toString?.() ?? '';
+        for (const run of col?.title?.runs ?? []) {
+          const page = run?.endpoint?.payload?.browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType;
+          const id = run?.endpoint?.payload?.browseId;
+          if (page === 'MUSIC_PAGE_TYPE_ALBUM' && text) {
+            title = text;
+            browseId = id ?? '';
+          } else if (page === 'MUSIC_PAGE_TYPE_ARTIST' && text && !artist) {
+            artist = text;
+          }
+        }
+      }
+      if (title && browseId) return { title, artist, browseId };
+    }
+  } catch {
+    /* fall back to the id-only download entry */
+  }
+  return undefined;
+}
+
 export async function findPlaylist(query: string): Promise<PlaylistRef | undefined> {
   const playlists = await libraryPlaylists();
   const n = query.trim().toLowerCase();

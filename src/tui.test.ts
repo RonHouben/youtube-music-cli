@@ -4,6 +4,7 @@ import { Canvas } from './tui/canvas.js';
 import { Dots } from './tui/braille.js';
 import { BrailleArt, gridFromPixels } from './tui/art.js';
 import { createMouseFilter } from './tui/mouse.js';
+import { crossfadeGains } from './tui/crossfade.js';
 import { MODES, Visualizer } from './tui/scene.js';
 import {
   Tui,
@@ -492,27 +493,31 @@ test('mouse filter strips SGR reports and leaves keys alone', () => {
     y: number;
     motion: boolean;
     release: boolean;
+    button?: number;
     wheel?: 'up' | 'down';
   }> = [];
   const filter = createMouseFilter((event) => events.push(event));
 
   assert.equal(filter('a\x1b[<35;12;7Mbc'), 'abc');
-  assert.deepEqual(events[0], { x: 11, y: 6, motion: true, release: false });
+  assert.deepEqual(events[0], { x: 11, y: 6, motion: true, release: false, button: 3 });
 
   assert.equal(filter('\x1b['), '');
   assert.equal(filter('<0;13;8'), '');
   assert.equal(filter('M'), '');
-  assert.deepEqual(events[1], { x: 12, y: 7, motion: false, release: false });
+  assert.deepEqual(events[1], { x: 12, y: 7, motion: false, release: false, button: 0 });
 
   assert.equal(filter('\x1b'), '\x1b');
 
   assert.equal(filter('\x1b[<0;13;8m'), '');
-  assert.deepEqual(events[2], { x: 12, y: 7, motion: false, release: true });
+  assert.deepEqual(events[2], { x: 12, y: 7, motion: false, release: true, button: 0 });
+
+  assert.equal(filter('\x1b[<32;15;7M'), '');
+  assert.deepEqual(events[3], { x: 14, y: 6, motion: true, release: false, button: 0 });
 
   assert.equal(filter('\x1b[<64;13;8M'), '');
-  assert.deepEqual(events[3], { x: 12, y: 7, motion: false, release: false, wheel: 'up' });
+  assert.deepEqual(events[4], { x: 12, y: 7, motion: false, release: false, wheel: 'up' });
   assert.equal(filter('\x1b[<65;13;8M'), '');
-  assert.deepEqual(events[4], { x: 12, y: 7, motion: false, release: false, wheel: 'down' });
+  assert.deepEqual(events[5], { x: 12, y: 7, motion: false, release: false, wheel: 'down' });
 
   assert.equal(filter('\x1b[A'), '\x1b[A');
 
@@ -579,6 +584,18 @@ test('offline album selection plays its local playlist directly', async () => {
   });
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(calls, ['playPlaylist:OLAK5uy_bird']);
+});
+
+test('crossfade gains use equal-power curves', () => {
+  assert.deepEqual(crossfadeGains(0), { out: 1, inn: 0 });
+  const mid = crossfadeGains(0.5);
+  assert.ok(Math.abs(mid.out - Math.SQRT1_2) < 1e-9);
+  assert.ok(Math.abs(mid.inn - Math.SQRT1_2) < 1e-9);
+  assert.ok(Math.abs(mid.out * mid.out + mid.inn * mid.inn - 1) < 1e-9);
+  const end = crossfadeGains(1);
+  assert.ok(Math.abs(end.out) < 1e-9);
+  assert.ok(Math.abs(end.inn - 1) < 1e-9);
+  assert.deepEqual(crossfadeGains(-1), { out: 1, inn: 0 });
 });
 
 test('relative seeks clamp to the track', () => {

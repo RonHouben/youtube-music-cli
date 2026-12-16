@@ -9,7 +9,7 @@
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { albumDetails, libraryAlbums, songById } from './api.js';
+import { albumByPlaylistId, albumDetails, libraryAlbums, songById } from './api.js';
 import { cacheDir } from './platform.js';
 
 export interface Name {
@@ -123,6 +123,19 @@ export async function resolveNames(
   } catch {
     /* no API/library right now: use what the cache already knows */
   }
+
+  // Downloaded albums outside the library are not named in the downloads
+  // view; their playlist rows still identify the album page.
+  await pool(
+    albumIds.filter((id) => !albums.has(id)),
+    4,
+    async (id) => {
+      const album = await albumByPlaylistId(id);
+      if (album?.title) {
+        albums.set(id, { title: album.title, artist: album.artist || undefined });
+      }
+    },
+  );
 
   // Anything not in a library album (singles, playlists) is looked up directly.
   await pool(

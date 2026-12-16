@@ -73,6 +73,15 @@ export function timelineCells(
   return kinds.map((kind) => ({ ch: TIMELINE_GLYPH[kind], kind }));
 }
 
+/** Song position for a mouse column on the timeline row. */
+export function timelinePosition(column: number, width: number, duration: number): number {
+  if (!(duration > 0)) return 0;
+  const span = Math.max(1, Math.floor(width) - 1);
+  const x = Math.min(span, Math.max(0, column));
+  const target = duration * (x / span);
+  return Math.min(target, Math.max(0, duration - 0.25));
+}
+
 /** Header badge for the loop: "LOOP 1:02→1:15", or "LOOP 1:02→…" while armed. */
 export function loopBadge(
   loopA: number | null,

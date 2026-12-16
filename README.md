@@ -364,13 +364,20 @@ default) follows the song. The visualizer glyphs are actual voxel
 particles: moving the mouse through them scatters them in every direction and
 they spring back into place. The artwork behind stays still. The TUI captures
 SGR mouse motion while it runs, so hold
-Shift while dragging if you want to select terminal text. When the audio element
+Shift while dragging if you want to select terminal text. Click or drag along
+the progress timeline in the header to scrub through the current track. When the audio element
 isn't reachable (casting to
 another device, or the tap is blocked) the visualizer settles into a quiet idle.
 If the player is signed out or the connection stalls, the TUI stays up, keeps
 the last track on screen and shows a banner — it reconnects on its own. When the
 cover cannot be read (offline, CORS or no artwork) the stage falls
 back to a generated blue-hour scene.
+
+Tracks crossfade into each other by default: the ending track fades out while
+the next one (including an album selected from search) fades in over 3 seconds,
+using a muted preloaded player so the incoming track starts from its beginning.
+Set `YTM_CROSSFADE=5` to change the overlap in seconds, or `YTM_CROSSFADE=0` to
+disable it.
 
 It needs a real terminal (`isatty`), like any other command.
 

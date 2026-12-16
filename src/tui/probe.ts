@@ -25,6 +25,9 @@ export interface PlayerProbe {
   t: number | null;
   /** Media duration; null for live/unknown. */
   d: number | null;
+  /** Position/duration from the YouTube player API (track timeline). */
+  playerT: number | null;
+  playerD: number | null;
   paused: boolean | null;
   hasVideo: boolean;
   /** 0-255 FFT magnitudes (128 bins) when the tap is live, else null. */
@@ -67,7 +70,19 @@ const PROBE = `(()=>{
   const barT=mm?(+mm[1])*60+(+mm[2]):null;
   const barD=mm?(+mm[3])*60+(+mm[4]):null;
   let state=null;
-  try{const pl=document.querySelector('ytmusic-player');if(pl&&pl.getPlayer)state=pl.getPlayer().getPlayerState()}catch(e){}
+  let playerT=null;
+  let playerD=null;
+  try{
+    const pl=document.querySelector('ytmusic-player');
+    const player=pl&&pl.getPlayer?pl.getPlayer():null;
+    if(player){
+      state=player.getPlayerState();
+      const pt=Number(player.getCurrentTime());
+      if(Number.isFinite(pt)) playerT=pt;
+      const pd=Number(player.getDuration());
+      if(Number.isFinite(pd)&&pd>0) playerD=pd;
+    }
+  }catch(e){}
   let freq=null;
   let wave=null;
   let left=null;
@@ -115,6 +130,7 @@ const PROBE = `(()=>{
     barT, barD, state, tapState, tapReady, wave, left, right,
     t:v?Math.round(v.currentTime*100)/100:null,
     d:v&&isFinite(v.duration)?v.duration:null,
+    playerT, playerD,
     paused:v?v.paused:null, hasVideo:!!v,
     shuffle:label('Shuffle'), repeat:label('Repeat'),
     art:art,

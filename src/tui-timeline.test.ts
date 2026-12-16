@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { loopBadge, timelineCells } from './tui/timeline.js';
+import { loopBadge, timelineCells, timelinePosition } from './tui/timeline.js';
 
 const row = (cells: { ch: string }[]) => cells.map((c) => c.ch).join('');
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -39,6 +39,15 @@ test('the playhead on a marker becomes a combined cell', () => {
   assert.equal(timelineCells(11, 80, 100, 20, 80)[8].kind, 'headB');
   // While waiting for the end the head is not on a marker; no false combine.
   assert.equal(timelineCells(11, 50, 100, 20, null)[5].kind, 'head');
+});
+
+test('timelinePosition maps mouse columns onto the track', () => {
+  assert.equal(timelinePosition(0, 11, 100), 0);
+  assert.equal(timelinePosition(5, 11, 100), 50);
+  assert.equal(timelinePosition(10, 11, 100), 99.75);
+  assert.equal(timelinePosition(99, 11, 100), 99.75);
+  assert.equal(timelinePosition(-4, 11, 100), 0);
+  assert.equal(timelinePosition(3, 11, 0), 0);
 });
 
 test('loopBadge shows the times, with an ellipsis while waiting for the end', () => {

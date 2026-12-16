@@ -1306,11 +1306,12 @@ export class Client {
     const needle = title.toLowerCase().replace(/\s+/g, ' ').trim();
     // Match the header's own title line, not just any text on the page. A
     // stale header from a previous album (even by the same artist) must not
-    // satisfy the wait and receive the queue action.
+    // satisfy the wait and receive the queue action. The artist line comes
+    // before the title, so check every line rather than only the first.
     const ready =
       `(()=>{const h=document.querySelector('ytmusic-responsive-header-renderer,ytmusic-detail-header-renderer');` +
-      `if(!h) return false; const line=(h.innerText||'').split('\\n').map((s)=>s.toLowerCase().replace(/\\s+/g,' ').trim()).find(Boolean)||'';` +
-      `return line===${JSON.stringify(needle)};})()`;
+      `if(!h) return false; const lines=(h.innerText||'').split('\\n').map((s)=>s.toLowerCase().replace(/\\s+/g,' ').trim()).filter(Boolean);` +
+      `return lines.includes(${JSON.stringify(needle)});})()`;
 
     const navigated = await this.spa({ browseEndpoint: { browseId } }, ready, 15000).catch(() => false);
     if (!navigated) return { added: false, row: null };
@@ -1440,6 +1441,33 @@ export class Client {
           return out;
         })()`,
       )) ?? []
+    );
+  }
+
+  /** Video id of the queue entry `delta` steps from the current one, if any. */
+  async queueAdjacentVideoId(delta: 1 | -1): Promise<string | null> {
+    return (
+      (await this.tab.js<string | null>(
+        `(()=>{
+          const app=document.querySelector('ytmusic-app');
+          let items=[]; try{items=app.queue.getItems()}catch(e){return null}
+          let cur=-1; try{cur=app.queue.getCurrentItemIndex()}catch(e){return null}
+          const videoId=(it)=>{
+            const w=it&&it.playlistPanelVideoWrapperRenderer;
+            const entries=w?[w.primaryRenderer,...(w.counterpart||[])]:[it];
+            for(const entry of entries){
+              const r=entry&&entry.playlistPanelVideoRenderer;
+              if(r&&r.videoId) return r.videoId;
+            }
+            return null;
+          };
+          for(let i=cur+${delta}; i>=0 && i<items.length; i+=${delta}){
+            const id=videoId(items[i]);
+            if(id) return id;
+          }
+          return null;
+        })()`,
+      )) ?? null
     );
   }
 

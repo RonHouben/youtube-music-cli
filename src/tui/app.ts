@@ -17,7 +17,7 @@ import {
 } from '../api.js';
 import { Canvas, modalRect } from './canvas.js';
 import { editInput, insertText, scrollStart, type EditKey, type LineInput } from './input.js';
-import { loopBadge, timelineCells } from './timeline.js';
+import { loopBadge, timelineCells, timelinePosition } from './timeline.js';
 import { THEME, Visualizer } from './scene.js';
 import {
   artPrior,
@@ -26,6 +26,7 @@ import {
 } from './mood.js';
 import { fallbackArt, gridFromPixels, type ArtGrid } from './art.js';
 import { createMouseFilter, MOUSE_OFF, MOUSE_ON, type MouseEvent } from './mouse.js';
+import { Crossfader } from './crossfade.js';
 import {
   fetchArtGrid,
   installAudioTap,
@@ -86,6 +87,16 @@ export interface TuiOptions {
   sync?: boolean;
   /** 'auto' follows the song's sections; a mode id keeps it fixed. */
   visualizer?: VisualizerChoice;
+  /** Crossfade overlap in seconds; 0 disables it. Default 3 or YTM_CROSSFADE. */
+  crossfade?: number;
+}
+
+function crossfadeSeconds(explicit?: number): number {
+  if (explicit !== undefined) return Math.max(0, Math.min(12, explicit));
+  const raw = process.env.YTM_CROSSFADE;
+  if (raw == null || raw.trim() === '') return 3;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? Math.max(0, Math.min(12, parsed)) : 3;
 }
 
 interface QueueItem {
@@ -324,6 +335,7 @@ const fg = (color: string, extra: Partial<Style> = {}): Style => ({ fg: color, .
 /** Header rows: title, spacer, artist/meta, the progress bar and the banner. */
 const HEADER_ROWS = 5;
 const BODY_TOP = HEADER_ROWS;
+const PROGRESS_ROW = 3;
 
 export class Tui {
   private readonly canvas: Canvas;
@@ -331,6 +343,7 @@ export class Tui {
   private readonly mode: ColorMode;
   private readonly frameMs: number;
   private readonly showQueue: boolean;
+  private readonly crossfader: Crossfader;
 
   /** Key bytes after the SGR mouse reports have been removed. */
   private readonly input = new PassThrough();
@@ -398,6 +411,9 @@ export class Tui {
     ranQuery: '',
   };
 
+  /** Target keys whose download is still in flight, for the search badge. */
+  private readonly downloading = new Set<string>();
+
   private status = '';
   private tone: Tone = 'info';
   private statusUntil = 0;
@@ -423,6 +439,10 @@ export class Tui {
   private lastWheelAt = 0;
   private seekQueue = 0;
   private seekRunning = false;
+  private scrubbing = false;
+  private scrubTarget: number | null = null;
+  private scrubRunning = false;
+  private lastScrubSeek = 0;
   /** Last requested position, kept until the player bar catches up. */
   private seekAnchor: number | null = null;
   private seekAnchorAt = 0;
@@ -453,7 +473,41 @@ export class Tui {
       this.onWheel(event);
       return;
     }
-    if (this.search.open || event.release) {
+    if (this.search.open || this.info.status !== 'closed') {
+      this.scrubbing = false;
+      this.scene.clearPointer();
+      return;
+    }
+    const onTimeline = event.y === PROGRESS_ROW && event.x >= 0 && event.x < this.w;
+    if (!this.scrubbing) {
+      if (
+        !event.motion &&
+        !event.release &&
+        event.button === 0 &&
+        onTimeline &&
+        this.duration != null
+      ) {
+        this.scrubbing = true;
+        this.scrubAt(event.x, false);
+        this.scene.clearPointer();
+        return;
+      }
+      if (!event.motion && !event.release && onTimeline) {
+        this.scene.clearPointer();
+        return;
+      }
+    } else {
+      if (event.release) {
+        this.scrubbing = false;
+        this.scrubAt(event.x, true);
+        return;
+      }
+      if (event.motion && event.button === 0) {
+        this.scrubAt(event.x, false);
+        return;
+      }
+    }
+    if (event.release) {
       this.scene.clearPointer();
       return;
     }
@@ -511,6 +565,7 @@ export class Tui {
     this.showQueue = opts.showQueue ?? true;
     this.offline = Boolean(opts.offline);
     this.syncOption = opts.sync;
+    this.crossfader = new Crossfader(client, crossfadeSeconds(opts.crossfade));
     this.visSetting = opts.visualizer ?? 'auto';
     this.autoVis = this.visSetting === 'auto';
     if (this.visSetting !== 'auto') {
@@ -554,6 +609,7 @@ export class Tui {
   stop() {
     if (!this.running) return;
     this.running = false;
+    void this.crossfader.dispose();
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.input.off('keypress', this.onKeypress);
@@ -619,6 +675,25 @@ export class Tui {
       }
     }
     if (!this.busy && !(this.syncing && this.syncBlocking)) await this.poll();
+    const probe = this.probe;
+    if (!this.busy && !this.offline && !(this.syncing && this.syncBlocking) && probe) {
+      const currentAt = this.items.findIndex((item) => item.current);
+      const nextItem =
+        currentAt >= 0 ? this.items.slice(currentAt + 1).find((item) => item.videoId) : null;
+      const remaining =
+        probe.playerT != null && probe.playerD != null
+          ? probe.playerD - probe.playerT
+          : probe.barT != null && probe.barD != null
+            ? probe.barD - probe.barT
+            : null;
+      this.crossfader.nudge({
+        videoId: probe.videoId,
+        nextVideoId: nextItem?.videoId ?? null,
+        remaining,
+        playing: Boolean(probe.playing),
+        muted: probe.muted,
+      });
+    }
     this.scene.update(
       dt,
       this.probe?.freq ?? null,
@@ -998,6 +1073,17 @@ export class Tui {
     );
   }
 
+  /** Is this search row's download still running? */
+  private resultDownloading(result: SearchResult): boolean {
+    const target = targetFromSearch(result);
+    return Boolean(target && this.downloading.has(targetKey(target)));
+  }
+
+  /** Is this detail-panel track's download still running? */
+  private trackDownloading(videoId: string): boolean {
+    return this.downloading.has(`song:${videoId}`);
+  }
+
   /** Record a successful download so search badges and offline mode see it now. */
   private markDownloaded(
     result: SearchResult,
@@ -1018,9 +1104,13 @@ export class Tui {
       const videoId = outcome.videoId ?? target.videoId;
       this.offlineTracks ??= new Set();
       this.offlineTracks.add(videoId);
-      if (!report.tracks.some((item) => item.id === videoId)) {
+      const knownTrack = report.tracks.find((item) => item.id === videoId);
+      if (!knownTrack) {
         report.tracks.push({ id: videoId, title: target.title, artist: target.artist });
         report.counts.tracks += 1;
+      } else if (!knownTrack.title && target.title) {
+        knownTrack.title = target.title;
+        knownTrack.artist ??= target.artist;
       }
       // A search result may be a different release than the one the app
       // downloads. Only badge the exact row; the downloaded version shows up
@@ -1033,9 +1123,13 @@ export class Tui {
     if (playlistId) {
       this.offlineAlbums ??= new Set();
       this.offlineAlbums.add(playlistId);
-      if (!report.albums.some((item) => item.id === playlistId)) {
+      const knownAlbum = report.albums.find((item) => item.id === playlistId);
+      if (!knownAlbum) {
         report.albums.push({ id: playlistId, title: target.title, artist: target.artist });
         report.counts.albums += 1;
+      } else if (!knownAlbum.title && target.title) {
+        knownAlbum.title = target.title;
+        knownAlbum.artist ??= target.artist;
       }
       result.playlistId ??= playlistId;
     }
@@ -1061,6 +1155,12 @@ export class Tui {
       return;
     }
 
+    const key = targetKey(target);
+    if (this.downloading.has(key)) {
+      this.setStatus(`downloading ${describeTarget(target)}…`, 'info');
+      return;
+    }
+    this.downloading.add(key);
     const chromeOpen = chromeProfileInUse();
     let final = `saved ${describeTarget(target)}`;
     void this.action(
@@ -1086,17 +1186,19 @@ export class Tui {
           final = `${base} · will copy to Chrome after the current sync`;
         } else {
           final = `${base} · copying to Chrome in the background`;
-          const key =
+          const syncKey =
             target.kind === 'song'
               ? `song:${outcome.videoId ?? target.videoId}`
               : outcome.playlistId
                 ? `album:${outcome.playlistId}`
                 : targetKey(target);
-          this.startSync(false, ['--to-chrome', '--only', key]);
+          this.startSync(false, ['--to-chrome', '--only', syncKey]);
         }
         this.refreshSearch();
       },
-    );
+    ).finally(() => {
+      this.downloading.delete(key);
+    });
   }
 
   /** Read the player's download store once; search and the gate share it. */
@@ -1187,7 +1289,11 @@ export class Tui {
   private step(delta: 1 | -1) {
     const skip = () =>
       delta > 0
-        ? this.action('next track', () => this.client.next())
+        ? this.action('next track', async () => {
+            const nextId =
+              (await this.client.queueAdjacentVideoId?.(1).catch(() => null)) ?? null;
+            await this.crossfader.manual(nextId, () => this.client.next());
+          })
         : this.action('previous track', () => this.client.previous());
 
     const cur = this.items.findIndex((i) => i.current);
@@ -1694,7 +1800,9 @@ export class Tui {
         if (!(await this.queueAfterCurrent(result))) {
           throw new Error(`could not queue "${result.title}" after the current track`);
         }
-        await this.client.next();
+        const nextId =
+          (await this.client.queueAdjacentVideoId?.(1).catch(() => null)) ?? null;
+        await this.crossfader.manual(nextId, () => this.client.next());
         this.follow = true;
       });
       return;
@@ -2000,6 +2108,48 @@ export class Tui {
     }
   }
 
+  /** Seek to the timeline column under the mouse and keep scrubbing on drag. */
+  private scrubAt(column: number, final: boolean) {
+    const duration = this.duration;
+    if (duration == null) return;
+    const target = timelinePosition(column, this.w, duration);
+    this.seekAnchor = target;
+    this.seekAnchorAt = Date.now();
+    this.baseT = target;
+    this.baseAt = Date.now();
+    this.scrubTarget = target;
+    this.setStatus(`seek ${clock(target)}`, 'info');
+    if (final) {
+      void this.flushScrub(true);
+    } else if (!this.scrubRunning && Date.now() - this.lastScrubSeek >= 50) {
+      void this.flushScrub(false);
+    }
+  }
+
+  private async flushScrub(final: boolean) {
+    if (this.scrubRunning) return;
+    this.scrubRunning = true;
+    try {
+      while (this.scrubTarget !== null) {
+        if (!final) {
+          const wait = 50 - (Date.now() - this.lastScrubSeek);
+          if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+        }
+        const target = this.scrubTarget;
+        this.scrubTarget = null;
+        this.lastScrubSeek = Date.now();
+        await this.client.seek(target);
+      }
+      this.probe = await probePlayer(this.client.tab).catch(() => this.probe);
+    } catch (e) {
+      this.seekAnchor = null;
+      this.setStatus(e instanceof Error ? e.message : String(e), 'alert');
+    } finally {
+      this.scrubRunning = false;
+      if (this.scrubTarget !== null) void this.flushScrub(false);
+    }
+  }
+
   private seekBy(delta: number) {
     if (this.duration == null) return;
     // Accumulate presses while a seek is in flight instead of dropping them.
@@ -2139,7 +2289,7 @@ export class Tui {
     this.canvas.text(3, 2, truncate(meta, Math.max(8, w - badgeText.length - 8)), fg(THEME.muted));
     if (badgeText) this.canvas.text(w - badgeText.length - 1, 2, badgeText, fg(THEME.amberDim));
 
-    this.drawProgress(3);
+    this.drawProgress(PROGRESS_ROW);
     this.drawBanner(4);
   }
 
@@ -2408,8 +2558,13 @@ export class Tui {
       rows.push({ text: line.text, tone: line.tone ?? 'meta' });
     }
     data.tracks.forEach((track, i) => {
+      const badge = this.downloaded(track.videoId)
+        ? '💾 '
+        : this.trackDownloading(track.videoId)
+          ? '⏳ '
+          : '';
       rows.push({
-        text: `${this.downloaded(track.videoId) ? '💾 ' : ''}${i + 1}. ${track.title}`,
+        text: `${badge}${i + 1}. ${track.title}`,
         duration: track.duration,
         tone: 'track',
         trackIndex: i,
@@ -2618,6 +2773,8 @@ export class Tui {
     const title = truncate(item.title, titleMax);
     if (item.downloaded) {
       this.canvas.text(left, rowY, '💾', fg(THEME.ok, { bg: rowBg }));
+    } else if (this.resultDownloading(item)) {
+      this.canvas.text(left, rowY, '⏳', fg(THEME.amber, { bg: rowBg }));
     }
     this.canvas.text(titleX, rowY, title, {
       fg: THEME.text,

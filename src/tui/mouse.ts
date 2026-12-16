@@ -8,6 +8,8 @@ export interface MouseEvent {
   y: number;
   motion: boolean;
   release: boolean;
+  /** SGR button: 0 left, 1 middle, 2 right, 3 none (hover). */
+  button?: number;
   /** Wheel direction; absent on click and motion reports. */
   wheel?: 'up' | 'down';
 }
@@ -65,7 +67,7 @@ export function createMouseFilter(
           // Wheel up is 64, wheel down is 65; modifier bits do not matter.
           onMouse({ x, y, motion: false, release: false, wheel: button & 1 ? 'down' : 'up' });
         } else {
-          onMouse({ x, y, motion, release });
+          onMouse({ x, y, motion, release, button: button & 3 });
         }
         pending = rest.slice(match[0].length);
         continue;
