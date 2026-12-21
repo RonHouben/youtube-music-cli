@@ -1028,3 +1028,112 @@ test('sync blocks partial loss when both sides changed and honors --force', asyn
     rmSync(f.root, { recursive: true, force: true });
   }
 });
+
+test('forced pull resets the verified baseline so the next normal sync does not re-block', async () => {
+  const f = makeSyncFixture();
+  try {
+    let chromeState = keys(['t1', 't2'], ['a1']);
+    let playerState = keys(['t1', 't2'], ['a1']);
+    const deps = {
+      ...baseDeps({
+        chrome: async () => chromeState,
+        player: async () => playerState,
+        target: async () => keys(['t1', 't2'], ['a1']),
+      }),
+      chromeProfile: () => f.chromeProfile,
+      playerProfile: () => f.playerProfile,
+      stateDir: () => f.stateDir,
+    };
+    await syncChromeDownloads({ stateDir: f.stateDir, deps });
+    // Partial loss in player; forced pull accepts Chrome as the new baseline.
+    playerState = keys(['t1'], ['a1']);
+    const blocked = await syncChromeDownloads({ stateDir: f.stateDir, deps, check: false });
+    assert.equal(blocked.blocked, true);
+    assert.equal(blocked.inventory?.status, 'unexpected-loss');
+    const forced = await syncChromeDownloads({
+      stateDir: f.stateDir,
+      deps,
+      check: false,
+      force: true,
+    });
+    assert.equal(forced.pulled, true);
+    assert.equal(forced.inventory, undefined);
+    // The forced pull in reality replaced the player store with Chrome's IDs.
+    playerState = keys(['t1', 't2'], ['a1']);
+    // Subsequent normal sync is healthy rather than re-blocking on old evidence.
+    const next = await syncChromeDownloads({ stateDir: f.stateDir, deps, check: false });
+    assert.equal(next.blocked, undefined);
+    assert.equal(next.inventory, undefined);
+    assert.equal(next.upToDate, true);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('--to-chrome pushes from an intact player into a lost Chrome store without --force', async () => {
+  const f = makeSyncFixture();
+  try {
+    let chromeState = keys(['t1'], ['a1']);
+    let playerState = keys(['t1'], ['a1']);
+    const deps = {
+      ...baseDeps({
+        chrome: async () => chromeState,
+        player: async () => playerState,
+      }),
+      chromeProfile: () => f.chromeProfile,
+      playerProfile: () => f.playerProfile,
+      stateDir: () => f.stateDir,
+    };
+    await syncChromeDownloads({ stateDir: f.stateDir, deps });
+    // Chrome drops to zero while the player still holds the downloads.
+    chromeState = keys([]);
+    const inspected = await inspectDownloads({
+      chromeProfile: f.chromeProfile,
+      playerProfile: f.playerProfile,
+      stateDir: f.stateDir,
+      deps,
+    });
+    assert.equal(inspected.inventory.status, 'unexpected-zero');
+    assert.equal(inspected.inventory.warnings[0].source, 'chrome-profile');
+    // The shouldBlock check for --to-chrome allows this; push itself is
+    // mocked out here by observing that sync does not return blocked.
+    const res = await syncChromeDownloads({
+      stateDir: f.stateDir,
+      deps,
+      toChrome: true,
+      check: true,
+    });
+    assert.equal(res.blocked, undefined);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('one-sided player loss is not auto-recovered when Chrome also lost items', async () => {
+  const f = makeSyncFixture();
+  try {
+    let chromeState = keys(['t1', 't2'], ['a1']);
+    let playerState = keys(['t1', 't2'], ['a1']);
+    const deps = {
+      ...baseDeps({
+        chrome: async () => chromeState,
+        player: async () => playerState,
+        target: async () => keys(['t1'], ['a1']),
+      }),
+      chromeProfile: () => f.chromeProfile,
+      playerProfile: () => f.playerProfile,
+      stateDir: () => f.stateDir,
+    };
+    await syncChromeDownloads({ stateDir: f.stateDir, deps });
+    playerState = keys([]);
+    chromeState = keys(['t1'], ['a1']);
+    const res = await syncChromeDownloads({
+      stateDir: f.stateDir,
+      deps,
+      check: true,
+    });
+    assert.equal(res.blocked, true);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});

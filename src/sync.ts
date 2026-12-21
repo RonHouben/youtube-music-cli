@@ -26,6 +26,8 @@ import {
   assessInventory,
   observeKeys,
   persistObservations,
+  resetInventoryEntry,
+  writeInventory,
   readInventory,
   unavailableObservation,
   type InventoryAssessment,
@@ -220,7 +222,7 @@ export interface SyncDeps {
 
 function defaultDeps(): SyncDeps {
   return {
-    readChrome: readKeys,
+    readChrome: (profile) => readKeys(profile, true),
     readPlayer: readPlayerKeys,
     chromeRunning: chromeProfileInUse,
     stopPlayer: async () => {
@@ -353,7 +355,7 @@ export function filterDownloadKeys(keys: DownloadKeys, only?: string): DownloadK
   return keys;
 }
 
-async function readKeys(profile: string): Promise<DownloadKeys> {
+async function readKeys(profile: string, allowMissing = false): Promise<DownloadKeys> {
   try {
     const found = await readChromeOffline(profile);
     return {
@@ -363,6 +365,7 @@ async function readKeys(profile: string): Promise<DownloadKeys> {
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     if (/no downloads database/i.test(message)) {
+      if (allowMissing) return { tracks: [], albums: [] };
       throw new Error(`downloads storage unavailable: ${message}`);
     }
     throw e;
@@ -383,7 +386,7 @@ async function readPlayerKeys(playerProfile: string): Promise<DownloadKeys> {
     const status = await headlessStatus();
     // A stopped player has flushed its store, so the copy is safe and does not
     // start a browser just to inspect counts.
-    if (!status.running) return await readKeys(playerProfile);
+    if (!status.running) return await readKeys(playerProfile, true);
     if (!status.signedIn) await startHeadless();
     const client = new Client();
     try {
@@ -401,7 +404,7 @@ async function readPlayerKeys(playerProfile: string): Promise<DownloadKeys> {
     // Never substitute a copy of a *running* store: it can miss unflushed
     // writes and make the diff believe the player lost a track.
     const status = await headlessStatus().catch(() => ({ running: false }));
-    if (!status.running) return await readKeys(playerProfile);
+    if (!status.running) return await readKeys(playerProfile, true);
     throw e;
   }
 }
@@ -433,6 +436,11 @@ async function readObservations(
 function keysOfObservation(observation: InventoryObservation): DownloadKeys {
   if (observation.state === 'unavailable') return { tracks: [], albums: [] };
   return { tracks: observation.tracks ?? [], albums: observation.albums ?? [] };
+}
+
+function writeInventoryResult(inventory: ReturnType<typeof readInventory>, dir: string) {
+  if (inventory) writeInventory(inventory, dir);
+  return inventory;
 }
 
 function inventoryReport(assessment: InventoryAssessment): NonNullable<SyncResult['inventory']> {
@@ -883,6 +891,16 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
       const playerObs = current.observations.find((o) => o.source === 'player');
       const chromeOk = chromeObs?.state === 'ok';
       const playerOk = playerObs?.state === 'ok';
+      const chromeWarning = current.inventory.warnings.find((w) => w.source === 'chrome-profile');
+      const playerWarning = current.inventory.warnings.find((w) => w.source === 'player');
+
+      if (opts.toChrome) {
+        // Pushing writes only Chrome. It is safe only from a verified,
+        // non-empty player source; a suspicious Chrome target is what we are
+        // about to restore, so do not block on the destination's history.
+        return playerWarning !== undefined || !playerOk;
+      }
+
       // A pull needs a trustworthy non-empty Chrome source. If Chrome cannot
       // be read, or both sides are empty/unreliable, never overwrite.
       const chromeKeys = keysOfObservation(
@@ -890,13 +908,12 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
       );
       if (!chromeOk || countKeys(chromeKeys) === 0) return true;
       // A one-sided empty player with an intact Chrome store is the normal
-      // recoverable loss: let the normal pull restore it. A read-error on the
-      // player is not proof the store lacks data, so that still needs --force.
-      const playerWarning = current.inventory.warnings.find((w) => w.source === 'player');
-      if (playerWarning?.kind === 'unexpected-zero') return false;
+      // recoverable loss: let the normal pull restore it, unless Chrome
+      // itself also lost verified items.
+      if (playerWarning?.kind === 'unexpected-zero' && chromeWarning === undefined) return false;
+      // A read-error on the player is not proof the store lacks data, so that
+      // still needs --force. Any remaining suspicious state blocks too.
       if (!playerOk) return true;
-      // Any remaining suspicious non-empty or partial-loss state: never
-      // replace stores until the user inspects and explicitly forces.
       return true;
     };
 
@@ -1116,7 +1133,9 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
     // Promote the post-restart verified target IDs into the durable inventory.
     const verified = verifiedCounts.tracks + verifiedCounts.albums;
     const dir = stateRoot;
-    const updatedInventory = persistObservations(
+    const now = new Date().toISOString();
+    const expectedKeys = { tracks: [...expectedTracks], albums: [...expectedAlbums] };
+    let updatedInventory = persistObservations(
       [
         {
           source: 'player',
@@ -1127,9 +1146,33 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
         },
       ],
       readInventory(dir),
-      new Date().toISOString(),
+      now,
       dir,
     );
+    if (opts.force) {
+      // The user confirmed a forced replacement: treat the verified store as
+      // the new baseline on both sides so history does not re-block syncs.
+      if (updatedInventory) {
+        updatedInventory = resetInventoryEntry(
+          updatedInventory,
+          'player',
+          playerProfile,
+          expectedKeys,
+          now,
+        );
+      }
+      const chromeObs = inspection.observations.find((o) => o.source === 'chrome-profile');
+      if (updatedInventory && chromeObs?.state === 'ok') {
+        updatedInventory = resetInventoryEntry(
+          updatedInventory,
+          'chrome-profile',
+          chromeProfile,
+          { tracks: chromeObs.tracks ?? [], albums: chromeObs.albums ?? [] },
+          now,
+        );
+      }
+      updatedInventory = writeInventoryResult(updatedInventory, dir);
+    }
     const freshObservation = observeKeys('player', playerProfile, {
       tracks: [...expectedTracks],
       albums: [...expectedAlbums],

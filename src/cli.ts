@@ -1209,10 +1209,7 @@ program
           log('No downloads found in the player profile or the Chrome profile.');
         }
         const json = reportJson(report);
-        const inspected =
-          source === 'chrome-profile'
-            ? null
-            : await inspectDownloads({ chromeProfile: opts.profile }).catch(() => null);
+        const inspected = await inspectDownloads({ chromeProfile: opts.profile }).catch(() => null);
         if (inspected && inspected.inventory.status !== 'ok') {
           json.inventory = inspected.inventory;
           if (inspected.inventory.summary) log(inspected.inventory.summary);
@@ -1314,6 +1311,9 @@ program
           lines.push(
             `${res.chromeOnly} download${res.chromeOnly === 1 ? '' : 's'} still only in Chrome — run ytm sync`,
           );
+        }
+        if (res.backupPaths?.length) {
+          lines.push(`backups kept (could not clean): ${res.backupPaths.join(', ')}`);
         }
         if (res.inventory && res.inventory.status !== 'ok') {
           if (res.inventory.summary) lines.unshift(res.inventory.summary);

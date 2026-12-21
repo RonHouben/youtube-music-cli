@@ -1036,7 +1036,12 @@ export class Tui {
       return;
     }
 
-    if (pending) {
+    if (state?.inventory?.suspicious) {
+      this.setStatus(
+        'WARNING: download inventory may be lost — run ytm sync --status for recovery steps',
+        'alert',
+      );
+    } else if (pending) {
       this.setStatus(
         `${pending} download${pending === 1 ? '' : 's'} waiting for Chrome` +
           (failedCount ? ` · ${failedCount} failed` : '') +
@@ -1052,11 +1057,6 @@ export class Tui {
         } album${(state.pushedAlbums ?? 0) === 1 ? '' : 's'} to Chrome` +
           (failedCount ? ` · ${failedCount} failed` : ''),
         'ok',
-      );
-    } else if (state?.inventory?.suspicious) {
-      this.setStatus(
-        'WARNING: download inventory may be lost — run ytm sync --status for recovery steps',
-        'alert',
       );
     } else if (this.inventoryWarning) {
       this.setStatus(this.inventoryWarning, 'info');

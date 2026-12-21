@@ -417,12 +417,15 @@ browser profiles. Each entry records the source (`player` or `chrome-profile`),
 the profile path, the download IDs and when they were last verified. It is only
 updated from a non-empty authoritative read, never from an empty or failed one.
 
-If a profile that previously held downloads drops to zero, or a read becomes
-unavailable, `ytm sync`, `ytm sync --status`, `ytm doctor`, `ytm downloads` and
-the TUI banner show a warning even when the two empty profiles agree
-(`upToDate=true`). `ytm sync` refuses to pull or force-replace in that state
-until you decide what to do. A first-use empty library is reported as such,
-with no prior inventory to compare against.
+If a profile that previously held downloads drops to zero or loses previously
+verified IDs, or a read becomes unavailable, `ytm sync`, `ytm sync --status`,
+`ytm doctor`, `ytm downloads` and the TUI banner show a warning even when the
+two empty profiles agree (`upToDate=true`). Normal `ytm sync` blocks
+destructive changes in that state until you inspect; `--force` confirms a
+replacement and resets the verified baseline. A one-sided empty player with an
+intact Chrome store is recovered by the normal sync, and `ytm sync --to-chrome`
+pushes an intact player into a lost Chrome store without `--force`. A first-use
+empty library is reported as such, with no prior inventory to compare against.
 
 `ytm sync` is rollback safe. It stages both stores completely before touching
 the originals, records which paths it actually changed, restores them on any
@@ -446,8 +449,9 @@ Recovery is always manual and non-destructive:
 4. Inspect the inventory IDs and any `*.pre-sync-*` folders beside the
    IndexedDB stores; compare them with the current stores before restoring.
 5. If one profile still holds the expected IDs, confirm it and run the normal
-   `ytm sync` without `--force`. To restore a backup, copy the current folder
-   aside first and restore only what is missing.
+   `ytm sync` without `--force` (or the normal sync for a lost player, or
+   `ytm sync --to-chrome` for a lost Chrome store). To restore a backup, copy
+   the current folder aside first and restore only what is missing.
 
 Limits: metadata alone cannot restore offline media. Download IDs, cached
 titles and the inventory are not media; only a profile/media backup or

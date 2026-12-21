@@ -90,7 +90,13 @@ function cleanIds(values: string[] | undefined): string[] {
 function readFileInventory(dir: string): DownloadInventory | null {
   try {
     const parsed = JSON.parse(readFileSync(inventoryPath(dir), 'utf8')) as DownloadInventory;
-    if (parsed?.version !== INVENTORY_VERSION || typeof parsed.entries !== 'object') return null;
+    if (
+      parsed?.version !== INVENTORY_VERSION ||
+      typeof parsed.entries !== 'object' ||
+      parsed.entries === null
+    ) {
+      return null;
+    }
     return parsed;
   } catch {
     return null;
@@ -124,6 +130,38 @@ export function findInventoryEntry(
 ): InventoryEntry | null {
   if (!inventory) return null;
   return inventory.entries[inventoryKey(source, profile)] ?? null;
+}
+
+/** Record a user-confirmed `--force` state as the new verified baseline. */
+export function resetInventoryEntry(
+  existing: DownloadInventory | null,
+  source: InventorySource,
+  profile: string,
+  keys: InventoryKeys,
+  verifiedAt: string,
+): DownloadInventory | null {
+  const tracks = cleanIds(keys.tracks);
+  const albums = cleanIds(keys.albums);
+  if (!tracks.length && !albums.length) return existing;
+  const current: DownloadInventory = existing ?? {
+    version: INVENTORY_VERSION,
+    updatedAt: verifiedAt,
+    entries: {},
+  };
+  return {
+    version: INVENTORY_VERSION,
+    updatedAt: verifiedAt,
+    entries: {
+      ...current.entries,
+      [inventoryKey(source, profile)]: {
+        source,
+        profile,
+        tracks,
+        albums,
+        verifiedAt,
+      },
+    },
+  };
 }
 
 export function observeKeys(
