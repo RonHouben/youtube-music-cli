@@ -1,10 +1,10 @@
 /** Full-screen player: header, visualizer, queue and key bindings. */
-import { spawn, type ChildProcess } from 'node:child_process';
-import { emitKeypressEvents, type Key } from 'node:readline';
-import { PassThrough } from 'node:stream';
-import type { Client } from '../client.js';
-import { formatDate, groupCredits, type SongInfo } from '../credits.js';
-import { cachedSongIds, songInfo } from '../info.js';
+import { spawn, type ChildProcess } from "node:child_process";
+import { emitKeypressEvents, type Key } from "node:readline";
+import { PassThrough } from "node:stream";
+import type { Client } from "../client.js";
+import { formatDate, groupCredits, type SongInfo } from "../credits.js";
+import { cachedSongIds, songInfo } from "../info.js";
 import {
   albumPlaylistId,
   libraryAlbums,
@@ -14,35 +14,36 @@ import {
   searchSongs,
   type AlbumRef,
   type PlaylistRef,
-} from '../api.js';
-import { Canvas, modalRect } from './canvas.js';
-import { editInput, insertText, scrollStart, type EditKey, type LineInput } from './input.js';
-import { loopBadge, timelineCells, timelinePosition } from './timeline.js';
-import { THEME, Visualizer } from './scene.js';
-import {
-  artPrior,
-  VisualDirector,
-  type VisualizerChoice,
-} from './mood.js';
-import { fallbackArt, gridFromPixels, type ArtGrid } from './art.js';
-import { createMouseFilter, MOUSE_OFF, MOUSE_ON, type MouseEvent } from './mouse.js';
-import { Crossfader } from './crossfade.js';
+} from "../api.js";
+import { Canvas, modalRect } from "./canvas.js";
+import { editInput, insertText, scrollStart, type EditKey, type LineInput } from "./input.js";
+import { loopBadge, timelineCells, timelinePosition } from "./timeline.js";
+import { THEME, Visualizer } from "./scene.js";
+import { artPrior, VisualDirector, type VisualizerChoice } from "./mood.js";
+import { fallbackArt, gridFromPixels, type ArtGrid } from "./art.js";
+import { createMouseFilter, MOUSE_OFF, MOUSE_ON, type MouseEvent } from "./mouse.js";
+import { Crossfader } from "./crossfade.js";
 import {
   fetchArtGrid,
   installAudioTap,
   jumpToQueueItem,
   probePlayer,
   type PlayerProbe,
-} from './probe.js';
-import { loadOfflineLibrary, type OfflineReport } from '../offline.js';
-import { chromeProfileInUse, readSyncLock, readSyncState } from '../sync.js';
+} from "./probe.js";
+import { loadOfflineLibrary, type OfflineReport } from "../offline.js";
+import {
+  inventoryBannerText,
+  priorInventoryWarning,
+  type InventoryAssessment,
+} from "../inventory.js";
+import { chromeProfileInUse, readSyncLock, readSyncState } from "../sync.js";
 import {
   describeTarget,
   downloadTarget,
   targetFromSearch,
   targetKey,
   type DownloadTarget,
-} from '../download.js';
+} from "../download.js";
 import {
   catalogQuery,
   catalogResults,
@@ -55,13 +56,8 @@ import {
   primaryByline,
   type ResultKind,
   type SearchResult,
-} from './search.js';
-import {
-  detailKey,
-  loadSearchDetail,
-  type DetailTrack,
-  type SearchDetail,
-} from './details.js';
+} from "./search.js";
+import { detailKey, loadSearchDetail, type DetailTrack, type SearchDetail } from "./details.js";
 import {
   ALT_OFF,
   ALT_ON,
@@ -75,7 +71,7 @@ import {
   wrapText,
   type ColorMode,
   type Style,
-} from './term.js';
+} from "./term.js";
 
 export interface TuiOptions {
   fps?: number;
@@ -94,7 +90,7 @@ export interface TuiOptions {
 function crossfadeSeconds(explicit?: number): number {
   if (explicit !== undefined) return Math.max(0, Math.min(12, explicit));
   const raw = process.env.YTM_CROSSFADE;
-  if (raw == null || raw.trim() === '') return 3;
+  if (raw == null || raw.trim() === "") return 3;
   const parsed = Number(raw);
   return Number.isFinite(parsed) ? Math.max(0, Math.min(12, parsed)) : 3;
 }
@@ -117,7 +113,7 @@ interface PendingQueueJob {
 
 interface DetailView {
   key: string;
-  status: 'loading' | 'ready' | 'error';
+  status: "loading" | "ready" | "error";
   data?: SearchDetail;
   error?: string;
 }
@@ -125,7 +121,7 @@ interface DetailView {
 interface DetailRow {
   text: string;
   duration?: string;
-  tone: 'meta' | 'track' | 'note' | 'credit' | 'fact';
+  tone: "meta" | "track" | "note" | "credit" | "fact";
   /** Index into the detail's track list, set on selectable track rows. */
   trackIndex?: number;
 }
@@ -138,7 +134,7 @@ interface SearchState {
   results: SearchResult[];
   selected: number;
   /** Where keys go: the query input, or the highlighted result row. */
-  focus: 'input' | 'results';
+  focus: "input" | "results";
   /** Whether the selected row's detail panel is open. */
   expanded: boolean;
   /** Selected child track under an expanded album/playlist, or null for the row. */
@@ -157,7 +153,7 @@ interface SearchState {
 
 /** The `i` card: credits and facts for whatever the player is on. */
 interface InfoView {
-  status: 'closed' | 'loading' | 'ready' | 'error';
+  status: "closed" | "loading" | "ready" | "error";
   /** Track the view belongs to, so a late answer for an earlier track is dropped. */
   key: string;
   /** True when the card follows the queue selection rather than the player. */
@@ -201,47 +197,47 @@ export function infoTarget(
 }
 
 /** Tone of one line inside the `i` card. */
-type InfoTone = 'title' | 'section' | 'meta' | 'credit' | 'fact' | 'note';
+type InfoTone = "title" | "section" | "meta" | "credit" | "fact" | "note";
 
 /** Text-field keys in the search box: arrows, Home/End and the usual Emacs/⌥ chords. */
 function inputKey(name: string, key: Key): EditKey | null {
   // ⌥← / ⌥→ arrive as meta+arrow or as ESC b / ESC f.
-  if (key.meta && (name === 'left' || name === 'b')) return 'wordLeft';
-  if (key.meta && (name === 'right' || name === 'f')) return 'wordRight';
-  if (key.meta && name === 'backspace') return 'deleteWord';
-  if (key.ctrl && name === 'left') return 'wordLeft';
-  if (key.ctrl && name === 'right') return 'wordRight';
+  if (key.meta && (name === "left" || name === "b")) return "wordLeft";
+  if (key.meta && (name === "right" || name === "f")) return "wordRight";
+  if (key.meta && name === "backspace") return "deleteWord";
+  if (key.ctrl && name === "left") return "wordLeft";
+  if (key.ctrl && name === "right") return "wordRight";
   if (key.ctrl) {
-    if (name === 'a') return 'home';
-    if (name === 'e') return 'end';
-    if (name === 'b') return 'left';
-    if (name === 'f') return 'right';
-    if (name === 'd') return 'delete';
-    if (name === 'w') return 'deleteWord';
-    if (name === 'u') return 'clear';
+    if (name === "a") return "home";
+    if (name === "e") return "end";
+    if (name === "b") return "left";
+    if (name === "f") return "right";
+    if (name === "d") return "delete";
+    if (name === "w") return "deleteWord";
+    if (name === "u") return "clear";
     return null;
   }
   if (key.meta) return null;
   switch (name) {
-    case 'left':
-    case 'right':
-    case 'home':
-    case 'end':
-    case 'backspace':
-    case 'delete':
+    case "left":
+    case "right":
+    case "home":
+    case "end":
+    case "backspace":
+    case "delete":
       return name;
     default:
       return null;
   }
 }
 
-type Tone = 'info' | 'ok' | 'alert';
+type Tone = "info" | "ok" | "alert";
 
 const keys =
-  'space play/pause  n/p track  <-> seek  l like  s shuffle  r repeat  j/k queue  backspace remove  enter play  / search  i info  o online/offline  v vis  a auto  q quit';
+  "space play/pause  n/p track  <-> seek  l like  s shuffle  r repeat  j/k queue  backspace remove  enter play  / search  i info  o online/offline  v vis  a auto  q quit";
 const keysMedium =
-  'space play  n/p skip  <-> seek  s shuf  r rep  j/k  backspace remove  / search  i info  o off/on  q quit';
-const keysShort = 'space play  n/p skip  / find  backspace remove  o off/on  q quit';
+  "space play  n/p skip  <-> seek  s shuf  r rep  j/k  backspace remove  / search  i info  o off/on  q quit";
+const keysShort = "space play  n/p skip  / find  backspace remove  o off/on  q quit";
 
 /** First queue row worth showing: the current item, hiding already-played rows. */
 export function queueStartIndex(items: Array<{ current: boolean }>): number {
@@ -250,10 +246,7 @@ export function queueStartIndex(items: Array<{ current: boolean }>): number {
 }
 
 /** Keep a queue selection on the current or an upcoming row. */
-export function clampQueueSelection(
-  items: Array<{ current: boolean }>,
-  selected: number,
-): number {
+export function clampQueueSelection(items: Array<{ current: boolean }>, selected: number): number {
   return Math.max(queueStartIndex(items), Math.min(selected, items.length - 1));
 }
 
@@ -268,11 +261,7 @@ export function moveQueueSelection(
 }
 
 /** Clamp a relative seek to the track, leaving a little room at the end. */
-export function seekPosition(
-  elapsed: number,
-  delta: number,
-  duration: number | null,
-): number {
+export function seekPosition(elapsed: number, delta: number, duration: number | null): number {
   const target = Math.max(0, elapsed + delta);
   return duration === null ? target : Math.min(target, Math.max(0, duration - 0.25));
 }
@@ -290,7 +279,7 @@ export function nextDownloaded(
   return null;
 }
 
-export type InfoKeyAction = 'close' | 'up' | 'down' | 'top' | 'quit' | null;
+export type InfoKeyAction = "close" | "up" | "down" | "top" | "quit" | null;
 
 /** What a key does while the song info card is open. Escape arrives as
  * `escape` from readline; both spellings are accepted so the card always
@@ -298,23 +287,23 @@ export type InfoKeyAction = 'close' | 'up' | 'down' | 'top' | 'quit' | null;
  */
 export function infoKeyAction(name: string): InfoKeyAction {
   switch (name) {
-    case 'escape':
-    case 'esc':
-    case 'i':
-    case 'return':
-    case 'enter':
-    case 'left':
-      return 'close';
-    case 'k':
-    case 'up':
-      return 'up';
-    case 'j':
-    case 'down':
-      return 'down';
-    case 'g':
-      return 'top';
-    case 'q':
-      return 'quit';
+    case "escape":
+    case "esc":
+    case "i":
+    case "return":
+    case "enter":
+    case "left":
+      return "close";
+    case "k":
+    case "up":
+      return "up";
+    case "j":
+    case "down":
+      return "down";
+    case "g":
+      return "top";
+    case "q":
+      return "quit";
     default:
       return null;
   }
@@ -326,8 +315,8 @@ function clock(sec: number): string {
   const m = Math.floor((sec % 3600) / 60);
   const s = sec % 60;
   return h > 0
-    ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-    : `${m}:${String(s).padStart(2, '0')}`;
+    ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+    : `${m}:${String(s).padStart(2, "0")}`;
 }
 
 const fg = (color: string, extra: Partial<Style> = {}): Style => ({ fg: color, ...extra });
@@ -380,7 +369,7 @@ export class Tui {
   private libPromise: Promise<void> | null = null;
   private readonly detailCache = new Map<string, SearchDetail>();
 
-  private info: InfoView = { status: 'closed', key: '', scroll: 0 };
+  private info: InfoView = { status: "closed", key: "", scroll: 0 };
 
   /** Queue ids waiting to be warmed, in the order they will play. */
   private prefetchOrder: string[] = [];
@@ -391,15 +380,15 @@ export class Tui {
   private readonly prefetchRetry = new Map<string, number>();
   private prefetching = false;
   /** Queue shape the current plan was built from. */
-  private prefetchSignature = '';
+  private prefetchSignature = "";
 
   private readonly search: SearchState = {
     open: false,
-    query: '',
+    query: "",
     cursor: 0,
     results: [],
     selected: 0,
-    focus: 'input',
+    focus: "input",
     expanded: false,
     track: null,
     detail: null,
@@ -408,14 +397,14 @@ export class Tui {
     error: null,
     due: 0,
     seq: 0,
-    ranQuery: '',
+    ranQuery: "",
   };
 
   /** Target keys whose download is still in flight, for the search badge. */
   private readonly downloading = new Set<string>();
 
-  private status = '';
-  private tone: Tone = 'info';
+  private status = "";
+  private tone: Tone = "info";
   private statusUntil = 0;
 
   private syncing = false;
@@ -425,6 +414,13 @@ export class Tui {
   private syncStartedAt = 0;
   /** Downloads that exist only in the player and are waiting for Chrome. */
   private toChromePending = 0;
+  /** Persistent warning when a download inventory unexpectedly dropped or failed to read. */
+  private inventoryWarning: string | null = null;
+  private inventoryBanner: string | null = null;
+  /** Status of the last inventory check, for the header badge. */
+  private inventoryStatus: InventoryAssessment["status"] | null = null;
+  /** Player profile path from the sync status, used to check the durable inventory. */
+  private offlineProfile: string | null = null;
   private readonly syncOption: boolean | undefined;
 
   private prevLines: string[] | null = null;
@@ -473,7 +469,7 @@ export class Tui {
       this.onWheel(event);
       return;
     }
-    if (this.search.open || this.info.status !== 'closed') {
+    if (this.search.open || this.info.status !== "closed") {
       this.scrubbing = false;
       this.scene.clearPointer();
       return;
@@ -535,7 +531,7 @@ export class Tui {
     const now = Date.now();
     if (now - this.lastWheelAt < 50) return;
     this.lastWheelAt = now;
-    this.move(event.wheel === 'down' ? 1 : -1);
+    this.move(event.wheel === "down" ? 1 : -1);
   }
 
   /** Queue pane geometry, or null when the pane is hidden. */
@@ -566,9 +562,9 @@ export class Tui {
     this.offline = Boolean(opts.offline);
     this.syncOption = opts.sync;
     this.crossfader = new Crossfader(client, crossfadeSeconds(opts.crossfade));
-    this.visSetting = opts.visualizer ?? 'auto';
-    this.autoVis = this.visSetting === 'auto';
-    if (this.visSetting !== 'auto') {
+    this.visSetting = opts.visualizer ?? "auto";
+    this.autoVis = this.visSetting === "auto";
+    if (this.visSetting !== "auto") {
       this.scene.setMode(this.visSetting, { morph: false });
     }
     this.director.reset(artPrior(null), Date.now() / 1000);
@@ -576,7 +572,7 @@ export class Tui {
 
   async run(): Promise<void> {
     if (!process.stdin.isTTY || !process.stdout.isTTY) {
-      throw new Error('the TUI needs an interactive terminal');
+      throw new Error("the TUI needs an interactive terminal");
     }
     const done = new Promise<void>((resolve) => {
       this.resolveStop = resolve;
@@ -586,16 +582,25 @@ export class Tui {
     process.stdin.setRawMode(true);
     process.stdin.resume();
     emitKeypressEvents(this.input);
-    this.input.on('keypress', this.onKeypress);
-    process.stdin.on('data', this.onInput);
-    process.stdout.on('resize', this.onResize);
-    process.on('SIGINT', this.onSignal);
-    process.on('SIGTERM', this.onSignal);
-    process.on('SIGHUP', this.onSignal);
-    process.on('exit', this.restore);
+    this.input.on("keypress", this.onKeypress);
+    process.stdin.on("data", this.onInput);
+    process.stdout.on("resize", this.onResize);
+    process.on("SIGINT", this.onSignal);
+    process.on("SIGTERM", this.onSignal);
+    process.on("SIGHUP", this.onSignal);
+    process.on("exit", this.restore);
     this.measure();
     this.running = true;
-    this.toChromePending = readSyncState()?.playerOnly ?? 0;
+    const startupState = readSyncState();
+    this.toChromePending = startupState?.playerOnly ?? 0;
+    if (startupState?.inventory && startupState.inventory.status !== "ok") {
+      this.inventoryStatus = startupState.inventory.status;
+      this.inventoryWarning = startupState.inventory.summary ?? startupState.inventory.status;
+      this.inventoryBanner = inventoryBannerText(
+        startupState.inventory as unknown as InventoryAssessment,
+      );
+    }
+    this.offlineProfile = null;
     this.loop();
     const syncing = this.startSyncIfNeeded();
     if (this.offline && !syncing) this.loadOffline();
@@ -612,13 +617,13 @@ export class Tui {
     void this.crossfader.dispose();
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    this.input.off('keypress', this.onKeypress);
-    process.stdin.off('data', this.onInput);
-    process.stdout.off('resize', this.onResize);
-    process.off('SIGINT', this.onSignal);
-    process.off('SIGTERM', this.onSignal);
-    process.off('SIGHUP', this.onSignal);
-    process.off('exit', this.restore);
+    this.input.off("keypress", this.onKeypress);
+    process.stdin.off("data", this.onInput);
+    process.stdout.off("resize", this.onResize);
+    process.off("SIGINT", this.onSignal);
+    process.off("SIGTERM", this.onSignal);
+    process.off("SIGHUP", this.onSignal);
+    process.off("exit", this.restore);
     try {
       if (process.stdin.isTTY) process.stdin.setRawMode(false);
     } catch {
@@ -669,7 +674,7 @@ export class Tui {
       if (lock) {
         // A sync started by us or by a manual `ytm sync`.
         this.syncing = true;
-        this.syncBlocking = lock.phase === 'syncing';
+        this.syncBlocking = lock.phase === "syncing";
       } else if (this.syncing && !this.syncChild) {
         this.finishSync(true);
       }
@@ -738,13 +743,13 @@ export class Tui {
       if (
         p.hasVideo &&
         p.playing &&
-        (!p.freq || p.tapState !== 'running' || !p.tapReady) &&
+        (!p.freq || p.tapState !== "running" || !p.tapReady) &&
         now - this.lastTapTry > 1000
       ) {
         this.lastTapTry = now;
         const tap = await installAudioTap(this.client.tab);
         this.tapOff = !tap.ok;
-      } else if (p.freq && p.tapState === 'running') {
+      } else if (p.freq && p.tapState === "running") {
         this.tapOff = false;
       }
     } catch (e) {
@@ -878,7 +883,7 @@ export class Tui {
       onBeat: decision.onBeat,
     });
     if (decision.mode !== before) {
-      this.setStatus(`auto: ${this.scene.modeName}`, 'ok');
+      this.setStatus(`auto: ${this.scene.modeName}`, "ok");
     }
   }
 
@@ -886,9 +891,9 @@ export class Tui {
     this.autoVis = !this.autoVis;
     if (this.autoVis) {
       this.director.resume(this.scene.modeId, Date.now() / 1000);
-      this.setStatus(`auto: ${this.scene.modeName}`, 'ok');
+      this.setStatus(`auto: ${this.scene.modeName}`, "ok");
     } else {
-      this.setStatus(`visualizer: ${this.scene.modeName} (manual)`, 'ok');
+      this.setStatus(`visualizer: ${this.scene.modeName} (manual)`, "ok");
     }
   }
 
@@ -915,7 +920,7 @@ export class Tui {
     return p.barD ?? p.d ?? null;
   }
 
-  private setStatus(text: string, tone: Tone = 'info') {
+  private setStatus(text: string, tone: Tone = "info") {
     this.status = text;
     this.tone = tone;
     this.statusUntil = Date.now() + 3000;
@@ -926,11 +931,11 @@ export class Tui {
       this.busy = true;
       try {
         await fn();
-        this.setStatus(typeof label === 'function' ? label() : label, 'ok');
+        this.setStatus(typeof label === "function" ? label() : label, "ok");
         this.probe = await probePlayer(this.client.tab).catch(() => this.probe);
         this.lastQueueAt = 0;
       } catch (e) {
-        this.setStatus(e instanceof Error ? e.message : String(e), 'alert');
+        this.setStatus(e instanceof Error ? e.message : String(e), "alert");
       } finally {
         this.busy = false;
       }
@@ -953,34 +958,34 @@ export class Tui {
     this.syncBlocking = false;
     this.lastLockAt = 0;
     this.syncStartedAt = Date.now();
-    const push = extraArgs.includes('--to-chrome');
+    const push = extraArgs.includes("--to-chrome");
     this.setStatus(
       push
-        ? 'copying to Chrome…'
+        ? "copying to Chrome…"
         : force
-          ? 'syncing downloads…'
-          : 'checking Chrome for new downloads…',
-      'info',
+          ? "syncing downloads…"
+          : "checking Chrome for new downloads…",
+      "info",
     );
 
     // Spawn a separate process: cloning the media store blocks the event loop,
     // and it must keep running if the TUI quits.
     const entry = process.argv[1];
-    const command = entry ? process.execPath : 'ytm';
-    const args = entry ? [...process.execArgv, entry, 'sync'] : ['sync'];
+    const command = entry ? process.execPath : "ytm";
+    const args = entry ? [...process.execArgv, entry, "sync"] : ["sync"];
     if (extraArgs.length) args.push(...extraArgs);
-    else if (!force) args.push('--auto');
+    else if (!force) args.push("--auto");
 
     try {
       const child = spawn(command, args, {
         cwd: process.cwd(),
         detached: true,
-        stdio: 'ignore',
+        stdio: "ignore",
       });
       this.syncChild = child;
       child.unref();
-      child.on('exit', (code) => this.finishSync(code === 0));
-      child.on('error', () => this.finishSync(false, true));
+      child.on("exit", (code) => this.finishSync(code === 0));
+      child.on("error", () => this.finishSync(false, true));
     } catch {
       this.finishSync(false, true);
     }
@@ -1014,37 +1019,54 @@ export class Tui {
     this.lastQueueAt = 0;
     this.error = null;
 
+    if (state?.inventory && state.inventory.status !== "ok") {
+      this.inventoryStatus = state.inventory.status;
+      this.inventoryWarning = state.inventory.summary ?? "download inventory may have been lost";
+      this.inventoryBanner = inventoryBannerText(state.inventory as unknown as InventoryAssessment);
+      this.offlineProfile =
+        state.inventory.warnings.find((w) => w.source === "player")?.profile ?? this.offlineProfile;
+    } else if (!failed && state) {
+      this.inventoryStatus = null;
+      this.inventoryWarning = null;
+      this.inventoryBanner = null;
+    }
+
     if (failed) {
-      this.setStatus(`sync failed: ${state?.error ?? 'run ytm sync for details'}`, 'alert');
+      this.setStatus(`sync failed: ${state?.error ?? "run ytm sync for details"}`, "alert");
       return;
     }
 
     if (pending) {
       this.setStatus(
-        `${pending} download${pending === 1 ? '' : 's'} waiting for Chrome` +
-          (failedCount ? ` · ${failedCount} failed` : '') +
+        `${pending} download${pending === 1 ? "" : "s"} waiting for Chrome` +
+          (failedCount ? ` · ${failedCount} failed` : "") +
           (state?.chromeRunning
-            ? ' — quit Chrome, then run ytm sync --to-chrome'
-            : ' — run ytm sync to copy them to Chrome'),
-        'info',
+            ? " — quit Chrome, then run ytm sync --to-chrome"
+            : " — run ytm sync to copy them to Chrome"),
+        "info",
       );
     } else if (state?.pushedTracks || state?.pushedAlbums) {
       this.setStatus(
-        `copied ${state.pushedTracks ?? 0} track${(state.pushedTracks ?? 0) === 1 ? '' : 's'} / ${
+        `copied ${state.pushedTracks ?? 0} track${(state.pushedTracks ?? 0) === 1 ? "" : "s"} / ${
           state.pushedAlbums ?? 0
-        } album${(state.pushedAlbums ?? 0) === 1 ? '' : 's'} to Chrome` +
-          (failedCount ? ` · ${failedCount} failed` : ''),
-        'ok',
+        } album${(state.pushedAlbums ?? 0) === 1 ? "" : "s"} to Chrome` +
+          (failedCount ? ` · ${failedCount} failed` : ""),
+        "ok",
+      );
+    } else if (this.inventoryWarning) {
+      this.setStatus(
+        "WARNING: download inventory may be lost — run ytm sync --status for recovery steps",
+        "alert",
       );
     } else if (state?.upToDate) {
-      this.setStatus('downloads are up to date', 'ok');
+      this.setStatus("downloads are up to date", "ok");
     } else if (state?.tracks != null) {
       this.setStatus(
         `downloads synced — ${state.tracks} tracks / ${state.albums ?? 0} albums`,
-        'ok',
+        "ok",
       );
     } else {
-      this.setStatus('downloads synced', 'ok');
+      this.setStatus("downloads synced", "ok");
     }
 
     if (this.offline) this.loadOffline();
@@ -1060,16 +1082,15 @@ export class Tui {
 
   /** Does a search row's song/album/playlist already live in the player? */
   private isDownloadedResult(result: SearchResult): boolean {
-    if (result.kind === 'song' && result.videoId) return this.downloaded(result.videoId);
+    if (result.kind === "song" && result.videoId) return this.downloaded(result.videoId);
     if (result.playlistId && this.offlineAlbums?.has(result.playlistId)) return true;
     return result.downloaded;
   }
 
   private targetDownloaded(target: DownloadTarget, result: SearchResult): boolean {
-    if (target.kind === 'song') return this.downloaded(target.videoId);
+    if (target.kind === "song") return this.downloaded(target.videoId);
     return Boolean(
-      result.downloaded ||
-        (target.playlistId && this.offlineAlbums?.has(target.playlistId)),
+      result.downloaded || (target.playlistId && this.offlineAlbums?.has(target.playlistId)),
     );
   }
 
@@ -1095,12 +1116,12 @@ export class Tui {
       tracks: [],
       counts: { albums: 0, tracks: 0 },
       named: false,
-      source: 'player',
+      source: "player",
       databases: [],
     });
     this.offlineError = null;
 
-    if (target.kind === 'song') {
+    if (target.kind === "song") {
       const videoId = outcome.videoId ?? target.videoId;
       this.offlineTracks ??= new Set();
       this.offlineTracks.add(videoId);
@@ -1143,21 +1164,21 @@ export class Tui {
     const track = this.selectedTrack();
     const target = targetFromSearch(result, track);
     if (!target) {
-      this.setStatus('that row has nothing to download', 'alert');
+      this.setStatus("that row has nothing to download", "alert");
       return;
     }
     if (this.targetDownloaded(target, result)) {
-      this.setStatus(`already downloaded: ${describeTarget(target)}`, 'ok');
+      this.setStatus(`already downloaded: ${describeTarget(target)}`, "ok");
       return;
     }
     if (this.offline) {
-      this.setStatus('offline mode only shows downloads; press o to go online', 'alert');
+      this.setStatus("offline mode only shows downloads; press o to go online", "alert");
       return;
     }
 
     const key = targetKey(target);
     if (this.downloading.has(key)) {
-      this.setStatus(`downloading ${describeTarget(target)}…`, 'info');
+      this.setStatus(`downloading ${describeTarget(target)}…`, "info");
       return;
     }
     this.downloading.add(key);
@@ -1167,17 +1188,14 @@ export class Tui {
       () => final,
       async () => {
         const outcome = await downloadTarget(this.client, target, {
-          onProgress: (state) =>
-            this.setStatus(`${describeTarget(target)}: ${state}`, 'info'),
+          onProgress: (state) => this.setStatus(`${describeTarget(target)}: ${state}`, "info"),
         });
         if (!outcome.ok) throw new Error(outcome.message);
         this.markDownloaded(result, target, outcome);
         const differentVersion =
-          target.kind === 'song' &&
-          Boolean(outcome.videoId) &&
-          outcome.videoId !== target.videoId;
+          target.kind === "song" && Boolean(outcome.videoId) && outcome.videoId !== target.videoId;
         const base = differentVersion
-          ? 'saved a matching version'
+          ? "saved a matching version"
           : `saved ${describeTarget(target)}`;
         if (chromeOpen) {
           this.toChromePending += 1;
@@ -1187,12 +1205,12 @@ export class Tui {
         } else {
           final = `${base} · copying to Chrome in the background`;
           const syncKey =
-            target.kind === 'song'
+            target.kind === "song"
               ? `song:${outcome.videoId ?? target.videoId}`
               : outcome.playlistId
                 ? `album:${outcome.playlistId}`
                 : targetKey(target);
-          this.startSync(false, ['--to-chrome', '--only', syncKey]);
+          this.startSync(false, ["--to-chrome", "--only", syncKey]);
         }
         this.refreshSearch();
       },
@@ -1215,6 +1233,8 @@ export class Tui {
       })
       .catch((e) => {
         this.offlineError = e instanceof Error ? e.message : String(e);
+        const warning = priorInventoryWarning("player", this.offlineProfile ?? "");
+        if (warning) this.inventoryWarning = warning;
         return false;
       })
       .finally(() => {
@@ -1226,21 +1246,21 @@ export class Tui {
 
   private offlineCount(): string {
     const n = this.offlineReport?.counts.tracks ?? this.offlineTracks?.size ?? 0;
-    return `${n} downloaded track${n === 1 ? '' : 's'}`;
+    return `${n} downloaded track${n === 1 ? "" : "s"}`;
   }
 
   /** Start with the gate on, but never leave it on when the store is unreadable. */
   private loadOffline() {
-    this.setStatus('reading downloads…');
+    this.setStatus("reading downloads…");
     void this.loadOfflineData().then((ok) => {
       if (!this.running) return;
       if (!ok) {
         this.offline = false;
-        this.setStatus(this.offlineError ?? 'could not read downloads', 'alert');
+        this.setStatus(this.offlineError ?? "could not read downloads", "alert");
         return;
       }
       this.offline = true;
-      this.setStatus(`offline mode — ${this.offlineCount()} downloaded`, 'ok');
+      this.setStatus(`offline mode — ${this.offlineCount()} downloaded`, "ok");
       this.refreshSearch();
     });
   }
@@ -1248,31 +1268,31 @@ export class Tui {
   private toggleOffline() {
     if (this.offline) {
       this.offline = false;
-      this.setStatus('online — anything can play', 'ok');
-      this.prefetchSignature = '';
+      this.setStatus("online — anything can play", "ok");
+      this.prefetchSignature = "";
       this.planPrefetch();
       this.refreshSearch();
       return;
     }
     if (this.syncing) {
       this.offline = true;
-      this.setStatus('offline mode — syncing downloads…', 'info');
+      this.setStatus("offline mode — syncing downloads…", "info");
       return;
     }
     if (this.offlineReport) {
       this.offline = true;
-      this.setStatus(`offline mode — ${this.offlineCount()} downloaded`, 'ok');
+      this.setStatus(`offline mode — ${this.offlineCount()} downloaded`, "ok");
       this.refreshSearch();
       return;
     }
-    this.setStatus('reading downloads…');
+    this.setStatus("reading downloads…");
     void this.loadOfflineData().then((ok) => {
       if (!this.running) return;
       if (ok) {
         this.offline = true;
-        this.setStatus(`offline mode — ${this.offlineCount()} downloaded`, 'ok');
+        this.setStatus(`offline mode — ${this.offlineCount()} downloaded`, "ok");
       } else {
-        this.setStatus(this.offlineError ?? 'could not read downloads', 'alert');
+        this.setStatus(this.offlineError ?? "could not read downloads", "alert");
       }
       this.refreshSearch();
     });
@@ -1289,12 +1309,11 @@ export class Tui {
   private step(delta: 1 | -1) {
     const skip = () =>
       delta > 0
-        ? this.action('next track', async () => {
-            const nextId =
-              (await this.client.queueAdjacentVideoId?.(1).catch(() => null)) ?? null;
+        ? this.action("next track", async () => {
+            const nextId = (await this.client.queueAdjacentVideoId?.(1).catch(() => null)) ?? null;
             await this.crossfader.manual(nextId, () => this.client.next());
           })
-        : this.action('previous track', () => this.client.previous());
+        : this.action("previous track", () => this.client.previous());
 
     const cur = this.items.findIndex((i) => i.current);
     if (!this.offline || !this.offlineTracks || cur < 0) return void skip();
@@ -1302,8 +1321,8 @@ export class Tui {
     const at = nextDownloaded(this.items, cur, delta, (id) => this.downloaded(id));
     if (at == null) {
       this.setStatus(
-        `offline: no downloaded track ${delta > 0 ? 'after' : 'before'} this one`,
-        'alert',
+        `offline: no downloaded track ${delta > 0 ? "after" : "before"} this one`,
+        "alert",
       );
       return;
     }
@@ -1323,7 +1342,7 @@ export class Tui {
    */
   private planPrefetch() {
     if (this.offline) return;
-    const signature = this.items.map((item) => item.videoId ?? item.title).join('|');
+    const signature = this.items.map((item) => item.videoId ?? item.title).join("|");
     if (signature === this.prefetchSignature) return;
     this.prefetchSignature = signature;
 
@@ -1386,8 +1405,8 @@ export class Tui {
   }
 
   private async fetchRow(row: QueueItem): Promise<void> {
-    const [artist, album] = (row.byline ?? '')
-      .split('•')
+    const [artist, album] = (row.byline ?? "")
+      .split("•")
       .map((part) => part.trim())
       .filter(Boolean);
     await songInfo(
@@ -1400,15 +1419,15 @@ export class Tui {
   private openInfo() {
     const target = infoTarget(this.items, this.selected, this.probe);
     if (!target) {
-      this.setStatus('nothing playing', 'alert');
+      this.setStatus("nothing playing", "alert");
       return;
     }
-    const [artist, album] = (target.byline ?? '')
-      .split('•')
+    const [artist, album] = (target.byline ?? "")
+      .split("•")
       .map((part) => part.trim())
       .filter(Boolean);
-    const key = target.videoId ?? `q:${target.title ?? ''}`;
-    this.info = { status: 'loading', key, queued: target.queued, scroll: 0 };
+    const key = target.videoId ?? `q:${target.title ?? ""}`;
+    this.info = { status: "loading", key, queued: target.queued, scroll: 0 };
     void songInfo(
       {
         videoId: target.videoId,
@@ -1420,12 +1439,12 @@ export class Tui {
     )
       .then((data) => {
         if (this.info.key !== key) return;
-        this.info = { status: 'ready', key, queued: target.queued, data, scroll: 0 };
+        this.info = { status: "ready", key, queued: target.queued, data, scroll: 0 };
       })
       .catch((e) => {
         if (this.info.key !== key) return;
         this.info = {
-          status: 'error',
+          status: "error",
           key,
           queued: target.queued,
           error: e instanceof Error ? e.message : String(e),
@@ -1436,19 +1455,19 @@ export class Tui {
 
   private handleInfoKey(name: string) {
     switch (infoKeyAction(name)) {
-      case 'close':
-        this.info = { status: 'closed', key: '', scroll: 0 };
+      case "close":
+        this.info = { status: "closed", key: "", scroll: 0 };
         break;
-      case 'up':
+      case "up":
         this.info.scroll = Math.max(0, this.info.scroll - 1);
         break;
-      case 'down':
+      case "down":
         this.info.scroll += 1;
         break;
-      case 'top':
+      case "top":
         this.info.scroll = 0;
         break;
-      case 'quit':
+      case "quit":
         this.stop();
         break;
       default:
@@ -1457,19 +1476,19 @@ export class Tui {
   }
 
   private openSearch() {
-    this.info = { status: 'closed', key: '', scroll: 0 };
+    this.info = { status: "closed", key: "", scroll: 0 };
     this.scene.clearPointer();
     this.search.open = true;
-    this.search.query = '';
+    this.search.query = "";
     this.search.cursor = 0;
     this.search.results = [];
     this.search.selected = 0;
-    this.search.focus = 'input';
+    this.search.focus = "input";
     this.collapseDetail();
     this.search.loading = false;
     this.search.error = null;
     this.search.due = 0;
-    this.search.ranQuery = '';
+    this.search.ranQuery = "";
     this.search.seq++;
     this.loadSearchSources();
   }
@@ -1487,8 +1506,8 @@ export class Tui {
     if (!this.libPromise && !this.libAlbums) {
       this.libPromise = Promise.allSettled([libraryAlbums(), libraryPlaylists()]).then(
         ([albums, playlists]) => {
-          this.libAlbums = albums.status === 'fulfilled' ? albums.value : [];
-          this.libPlaylists = playlists.status === 'fulfilled' ? playlists.value : [];
+          this.libAlbums = albums.status === "fulfilled" ? albums.value : [];
+          this.libPlaylists = playlists.status === "fulfilled" ? playlists.value : [];
           this.libPromise = null;
           this.refreshSearch();
         },
@@ -1498,12 +1517,12 @@ export class Tui {
   }
 
   private handleSearchKey(str: string | undefined, key: Key) {
-    const name = key.name ?? '';
-    if (name === 'escape') {
+    const name = key.name ?? "";
+    if (name === "escape") {
       this.closeSearch();
       return;
     }
-    if (name === 'return' || name === 'enter') {
+    if (name === "return" || name === "enter") {
       const result = this.search.results[this.search.selected];
       if (!result) return;
       const track = this.selectedTrack();
@@ -1511,8 +1530,8 @@ export class Tui {
       this.playResult(track ? this.trackResult(result, track) : result);
       return;
     }
-    if (name === 'up') {
-      if (this.search.focus === 'input') return;
+    if (name === "up") {
+      if (this.search.focus === "input") return;
       if (this.search.track !== null) {
         if (this.search.track > 0) this.search.track--;
         else this.search.track = null;
@@ -1522,19 +1541,16 @@ export class Tui {
         this.search.selected--;
         if (this.search.expanded) this.loadDetail(this.search.selected);
       } else {
-        this.search.focus = 'input';
+        this.search.focus = "input";
         this.collapseDetail();
       }
       return;
     }
-    if (name === 'down') {
+    if (name === "down") {
       if (!this.search.results.length) return;
-      if (this.search.focus === 'input') {
-        this.search.focus = 'results';
-        this.search.selected = Math.min(
-          this.search.selected,
-          this.search.results.length - 1,
-        );
+      if (this.search.focus === "input") {
+        this.search.focus = "results";
+        this.search.selected = Math.min(this.search.selected, this.search.results.length - 1);
         this.search.track = null;
         return;
       }
@@ -1553,7 +1569,7 @@ export class Tui {
           return;
         }
 
-        if (this.search.detail?.status === 'loading') return;
+        if (this.search.detail?.status === "loading") return;
         const tracks = this.selectedTracks();
         if (tracks.length) {
           this.search.track = 0;
@@ -1565,38 +1581,35 @@ export class Tui {
         return;
       }
 
-      this.search.selected = Math.min(
-        this.search.results.length - 1,
-        this.search.selected + 1,
-      );
+      this.search.selected = Math.min(this.search.results.length - 1, this.search.selected + 1);
       this.search.track = null;
       return;
     }
-    if (this.search.focus === 'input') {
+    if (this.search.focus === "input") {
       const edit = inputKey(name, key);
       if (edit) {
         this.editQuery(edit);
         return;
       }
     }
-    if (name === 'right') {
-      if (this.search.focus !== 'results' || !this.search.results.length) return;
+    if (name === "right") {
+      if (this.search.focus !== "results" || !this.search.results.length) return;
       if (!this.search.expanded) {
         this.search.expanded = true;
         this.loadDetail(this.search.selected);
       }
       return;
     }
-    if (name === 'left') {
-      if (this.search.focus === 'results' && this.search.expanded) this.collapseDetail();
+    if (name === "left") {
+      if (this.search.focus === "results" && this.search.expanded) this.collapseDetail();
       return;
     }
     if (key.ctrl || key.meta) return;
-    const ch = key.sequence ?? str ?? '';
-    if (!ch || ch < ' ' || ch === '\x7f' || [...ch].length !== 1) return;
-    if (this.search.focus === 'results') {
-      if (ch === 'q' || ch === 'Q') this.queueSelected();
-      else if (ch === 'd' || ch === 'D') this.downloadSelected();
+    const ch = key.sequence ?? str ?? "";
+    if (!ch || ch < " " || ch === "\x7f" || [...ch].length !== 1) return;
+    if (this.search.focus === "results") {
+      if (ch === "q" || ch === "Q") this.queueSelected();
+      else if (ch === "d" || ch === "D") this.downloadSelected();
       return;
     }
     this.setQuery(insertText({ text: this.search.query, cursor: this.search.cursor }, ch));
@@ -1615,7 +1628,7 @@ export class Tui {
   }
 
   private afterQueryEdit() {
-    this.search.focus = 'input';
+    this.search.focus = "input";
     this.collapseDetail();
     this.search.seq++;
     if (!hasTerms(parseQuery(this.search.query))) {
@@ -1651,10 +1664,10 @@ export class Tui {
     const seq = ++this.search.detailSeq;
     const cached = this.detailCache.get(key);
     if (cached) {
-      this.search.detail = { key, status: 'ready', data: cached };
+      this.search.detail = { key, status: "ready", data: cached };
       return;
     }
-    this.search.detail = { key, status: 'loading' };
+    this.search.detail = { key, status: "loading" };
     void loadSearchDetail(result, { cacheOnly: this.offline })
       .then((data) => {
         if (this.detailCache.size >= 100) {
@@ -1664,14 +1677,14 @@ export class Tui {
         this.detailCache.set(key, data);
         if (seq !== this.search.detailSeq) return;
         if (!this.search.expanded || this.search.detail?.key !== key) return;
-        this.search.detail = { key, status: 'ready', data };
+        this.search.detail = { key, status: "ready", data };
       })
       .catch((e) => {
         if (seq !== this.search.detailSeq) return;
         if (!this.search.expanded || this.search.detail?.key !== key) return;
         this.search.detail = {
           key,
-          status: 'error',
+          status: "error",
           error: e instanceof Error ? e.message : String(e),
         };
       });
@@ -1680,7 +1693,7 @@ export class Tui {
   private selectedDetail(): SearchDetail | null {
     const result = this.search.results[this.search.selected];
     const detail = this.search.detail;
-    if (!result || !detail || detail.status !== 'ready' || detail.key !== detailKey(result)) {
+    if (!result || !detail || detail.status !== "ready" || detail.key !== detailKey(result)) {
       return null;
     }
     return detail.data ?? null;
@@ -1698,10 +1711,10 @@ export class Tui {
   /** A playable search result for one track under an album/playlist. */
   private trackResult(parent: SearchResult, track: DetailTrack): SearchResult {
     return {
-      kind: 'song',
+      kind: "song",
       title: track.title,
       byline: track.artist ?? parent.byline,
-      meta: track.duration ?? '',
+      meta: track.duration ?? "",
       videoId: track.videoId,
       downloaded: this.downloaded(track.videoId),
       library: false,
@@ -1735,18 +1748,18 @@ export class Tui {
       const limit = parsed.kind ? MAX_RESULTS : 12;
       const want = (kind: ResultKind) => !parsed.kind || parsed.kind === kind;
       const [songs, albums, playlists] = await Promise.allSettled([
-        want('song') ? searchSongs(ask, limit) : Promise.resolve([]),
-        want('album') ? searchAlbums(ask, limit) : Promise.resolve([]),
-        want('playlist') ? searchPlaylists(ask, limit) : Promise.resolve([]),
+        want("song") ? searchSongs(ask, limit) : Promise.resolve([]),
+        want("album") ? searchAlbums(ask, limit) : Promise.resolve([]),
+        want("playlist") ? searchPlaylists(ask, limit) : Promise.resolve([]),
       ]);
       catalog = catalogResults(
-        songs.status === 'fulfilled' ? songs.value : [],
-        albums.status === 'fulfilled' ? albums.value : [],
-        playlists.status === 'fulfilled' ? playlists.value : [],
+        songs.status === "fulfilled" ? songs.value : [],
+        albums.status === "fulfilled" ? albums.value : [],
+        playlists.status === "fulfilled" ? playlists.value : [],
       );
       if (!catalog.length) {
-        const failed = [songs, albums, playlists].find((r) => r.status === 'rejected');
-        if (failed?.status === 'rejected') {
+        const failed = [songs, albums, playlists].find((r) => r.status === "rejected");
+        if (failed?.status === "rejected") {
           this.search.error =
             failed.reason instanceof Error ? failed.reason.message : String(failed.reason);
         }
@@ -1765,7 +1778,7 @@ export class Tui {
       ? Math.max(0, Math.min(this.search.selected, results.length - 1))
       : 0;
     if (!results.length) {
-      this.search.focus = 'input';
+      this.search.focus = "input";
       this.collapseDetail();
     } else if (this.search.expanded) {
       const result = results[this.search.selected];
@@ -1778,7 +1791,7 @@ export class Tui {
 
   private playResult(result: SearchResult) {
     if (this.offline && !result.downloaded) {
-      this.setStatus(`offline: ${result.title} is not downloaded`, 'alert');
+      this.setStatus(`offline: ${result.title} is not downloaded`, "alert");
       return;
     }
 
@@ -1800,8 +1813,7 @@ export class Tui {
         if (!(await this.queueAfterCurrent(result))) {
           throw new Error(`could not queue "${result.title}" after the current track`);
         }
-        const nextId =
-          (await this.client.queueAdjacentVideoId?.(1).catch(() => null)) ?? null;
+        const nextId = (await this.client.queueAdjacentVideoId?.(1).catch(() => null)) ?? null;
         await this.crossfader.manual(nextId, () => this.client.next());
         this.follow = true;
       });
@@ -1815,14 +1827,13 @@ export class Tui {
   }
 
   private async playDirect(result: SearchResult): Promise<void> {
-    if (result.kind === 'song') {
+    if (result.kind === "song") {
       if (!result.videoId) throw new Error(`no video id for "${result.title}"`);
       await this.client.playVideo(result.videoId);
       return;
     }
     const playlistId =
-      result.playlistId ??
-      (result.browseId ? await albumPlaylistId(result.browseId) : undefined);
+      result.playlistId ?? (result.browseId ? await albumPlaylistId(result.browseId) : undefined);
     if (!playlistId) throw new Error(`no playlist id for "${result.title}"`);
     await this.client.playPlaylist(playlistId);
   }
@@ -1834,14 +1845,14 @@ export class Tui {
     const track = this.selectedTrack();
     const target = track ? this.trackResult(result, track) : result;
     if (this.offline && !target.downloaded) {
-      this.setStatus(`offline: ${target.title} is not downloaded`, 'alert');
+      this.setStatus(`offline: ${target.title} is not downloaded`, "alert");
       return;
     }
     const job = this.addPendingQueue(target);
     // Show the row and the "queued" status straight away; the browser menu
     // action runs in the background and the optimistic row is reconciled once
     // the real queue contains it (or removed if the action fails).
-    this.setStatus(`queued ${target.title}`, 'ok');
+    this.setStatus(`queued ${target.title}`, "ok");
     void this.action(`queued ${target.title}`, async () => {
       try {
         await this.queueOnly(target);
@@ -1882,7 +1893,7 @@ export class Tui {
    */
   private addPendingQueue(result: SearchResult): PendingQueueJob {
     const job: PendingQueueJob = { id: ++this.pendingQueueSeq, rows: [] };
-    if (result.kind === 'song') {
+    if (result.kind === "song") {
       job.rows = [
         {
           index: -1,
@@ -1898,7 +1909,7 @@ export class Tui {
       const key = detailKey(result);
       const detail =
         this.detailCache.get(key) ??
-        (this.search.detail?.key === key && this.search.detail.status === 'ready'
+        (this.search.detail?.key === key && this.search.detail.status === "ready"
           ? this.search.detail.data
           : undefined);
       if (detail?.tracks.length) {
@@ -1945,23 +1956,23 @@ export class Tui {
     const byline = primaryByline(result.byline);
 
     // Albums and playlists have their own page with an unambiguous menu.
-    if (result.kind !== 'song') {
+    if (result.kind !== "song") {
       const browseId = this.browseIdFor(result);
       if (browseId && (await this.client.queueAddPage(result.title, byline, browseId)).added) {
         return;
       }
     }
 
-    const query = [result.title, byline].filter(Boolean).join(' ');
+    const query = [result.title, byline].filter(Boolean).join(" ");
     if (!(await this.client.searchPage(query))) {
       throw new Error(`could not find "${result.title}"`);
     }
 
     const match = { title: result.title, artist: byline, kind: result.kind };
     const selectors =
-      result.kind === 'song'
-        ? ['ytmusic-responsive-list-item-renderer', 'ytmusic-two-row-item-renderer']
-        : ['ytmusic-two-row-item-renderer', 'ytmusic-responsive-list-item-renderer'];
+      result.kind === "song"
+        ? ["ytmusic-responsive-list-item-renderer", "ytmusic-two-row-item-renderer"]
+        : ["ytmusic-two-row-item-renderer", "ytmusic-responsive-list-item-renderer"];
     for (const selector of selectors) {
       if ((await this.client.queueAddRow(selector, match)).added) return;
     }
@@ -1970,10 +1981,10 @@ export class Tui {
 
   /** Browse id for an album or playlist result, ready for a page action. */
   private browseIdFor(result: SearchResult): string | undefined {
-    if (result.kind === 'album') {
+    if (result.kind === "album") {
       return result.browseId ?? (result.playlistId ? `VL${result.playlistId}` : undefined);
     }
-    if (result.kind === 'playlist') {
+    if (result.kind === "playlist") {
       return result.playlistId ? `VL${result.playlistId}` : result.browseId;
     }
     return undefined;
@@ -1984,21 +1995,21 @@ export class Tui {
     const byline = primaryByline(result.byline);
 
     // Albums and playlists have their own page with an unambiguous menu.
-    if (result.kind !== 'song') {
+    if (result.kind !== "song") {
       const browseId = this.browseIdFor(result);
       if (browseId && (await this.client.playNextPage(result.title, byline, browseId)).added) {
         return true;
       }
     }
 
-    const query = [result.title, byline].filter(Boolean).join(' ');
+    const query = [result.title, byline].filter(Boolean).join(" ");
     if (!(await this.client.searchPage(query))) return false;
 
     const match = { title: result.title, artist: byline, kind: result.kind };
     const selectors =
-      result.kind === 'song'
-        ? ['ytmusic-responsive-list-item-renderer', 'ytmusic-two-row-item-renderer']
-        : ['ytmusic-two-row-item-renderer', 'ytmusic-responsive-list-item-renderer'];
+      result.kind === "song"
+        ? ["ytmusic-responsive-list-item-renderer", "ytmusic-two-row-item-renderer"]
+        : ["ytmusic-two-row-item-renderer", "ytmusic-responsive-list-item-renderer"];
     for (const selector of selectors) {
       const res = await this.client.playNextRow(selector, match);
       if (res.added) return true;
@@ -2008,7 +2019,7 @@ export class Tui {
 
   private handleKey(str: string | undefined, key: Key | undefined) {
     if (!key) return;
-    if (key.ctrl && key.name === 'c') {
+    if (key.ctrl && key.name === "c") {
       this.stop();
       return;
     }
@@ -2016,16 +2027,16 @@ export class Tui {
       this.handleSearchKey(str, key);
       return;
     }
-    if (this.info.status !== 'closed') {
-      this.handleInfoKey(key.name ?? str ?? '');
+    if (this.info.status !== "closed") {
+      this.handleInfoKey(key.name ?? str ?? "");
       return;
     }
-    const name = key.name ?? str ?? '';
-    if (name === 'q') {
+    const name = key.name ?? str ?? "";
+    if (name === "q") {
       this.stop();
       return;
     }
-    if (name === '/' || str === '/') {
+    if (name === "/" || str === "/") {
       this.openSearch();
       return;
     }
@@ -2033,49 +2044,49 @@ export class Tui {
     const p = this.probe;
 
     switch (name) {
-      case 'space':
-        void this.action(p?.playing ? 'paused' : 'playing', () => this.client.toggle());
+      case "space":
+        void this.action(p?.playing ? "paused" : "playing", () => this.client.toggle());
         break;
-      case 'n':
+      case "n":
         this.step(1);
         break;
-      case 'p':
+      case "p":
         this.step(-1);
         break;
-      case 'left':
+      case "left":
         void this.seekBy(-5);
         break;
-      case 'right':
+      case "right":
         void this.seekBy(5);
         break;
-      case 'l':
-        void this.action(p?.liked ? 'unliked' : 'liked', () => this.client.like(!p?.liked));
+      case "l":
+        void this.action(p?.liked ? "unliked" : "liked", () => this.client.like(!p?.liked));
         break;
-      case 's': {
-        const on = Boolean(p?.shuffle && !/off/i.test(p.shuffle) && p.shuffle !== 'Shuffle');
-        void this.action(`shuffle ${on ? 'off' : 'on'}`, () => this.client.shuffle(!on));
-        break;
-      }
-      case 'r': {
-        const cur = (p?.repeat ?? '').toLowerCase();
-        const next = cur.includes('off') ? 'all' : cur.includes('all') ? 'one' : 'off';
-        void this.action(`repeat ${next}`, () => this.client.repeat(next as 'off' | 'all' | 'one'));
+      case "s": {
+        const on = Boolean(p?.shuffle && !/off/i.test(p.shuffle) && p.shuffle !== "Shuffle");
+        void this.action(`shuffle ${on ? "off" : "on"}`, () => this.client.shuffle(!on));
         break;
       }
-      case 'j':
-      case 'down':
+      case "r": {
+        const cur = (p?.repeat ?? "").toLowerCase();
+        const next = cur.includes("off") ? "all" : cur.includes("all") ? "one" : "off";
+        void this.action(`repeat ${next}`, () => this.client.repeat(next as "off" | "all" | "one"));
+        break;
+      }
+      case "j":
+      case "down":
         this.move(1);
         break;
-      case 'k':
-      case 'up':
+      case "k":
+      case "up":
         this.move(-1);
         break;
-      case 'return': {
+      case "return": {
         const at = Math.max(queueStartIndex(this.items), this.selected);
         const item = this.items[at];
         if (!item) break;
         if (this.offline && !this.downloaded(item.videoId)) {
-          this.setStatus(`offline: ${item.title} is not downloaded`, 'alert');
+          this.setStatus(`offline: ${item.title} is not downloaded`, "alert");
           break;
         }
         void this.action(`playing ${item.title}`, async () => {
@@ -2084,23 +2095,20 @@ export class Tui {
         });
         break;
       }
-      case 'backspace':
+      case "backspace":
         this.removeQueueSelection();
         break;
-      case 'o':
+      case "o":
         this.toggleOffline();
         break;
-      case 'v':
+      case "v":
         this.autoVis = false;
-        this.setStatus(
-          `visualizer: ${this.scene.cycleMode(key.shift ? -1 : 1)} (manual)`,
-          'ok',
-        );
+        this.setStatus(`visualizer: ${this.scene.cycleMode(key.shift ? -1 : 1)} (manual)`, "ok");
         break;
-      case 'a':
+      case "a":
         this.toggleAutoVisualizer();
         break;
-      case 'i':
+      case "i":
         this.openInfo();
         break;
       default:
@@ -2118,7 +2126,7 @@ export class Tui {
     this.baseT = target;
     this.baseAt = Date.now();
     this.scrubTarget = target;
-    this.setStatus(`seek ${clock(target)}`, 'info');
+    this.setStatus(`seek ${clock(target)}`, "info");
     if (final) {
       void this.flushScrub(true);
     } else if (!this.scrubRunning && Date.now() - this.lastScrubSeek >= 50) {
@@ -2143,7 +2151,7 @@ export class Tui {
       this.probe = await probePlayer(this.client.tab).catch(() => this.probe);
     } catch (e) {
       this.seekAnchor = null;
-      this.setStatus(e instanceof Error ? e.message : String(e), 'alert');
+      this.setStatus(e instanceof Error ? e.message : String(e), "alert");
     } finally {
       this.scrubRunning = false;
       if (this.scrubTarget !== null) void this.flushScrub(false);
@@ -2177,12 +2185,12 @@ export class Tui {
         this.baseT = target;
         this.baseAt = Date.now();
         await this.client.seek(target);
-        this.setStatus(`seek ${step > 0 ? '+' : ''}${step}s`, 'ok');
+        this.setStatus(`seek ${step > 0 ? "+" : ""}${step}s`, "ok");
       }
       this.probe = await probePlayer(this.client.tab).catch(() => this.probe);
     } catch (e) {
       this.seekAnchor = null;
-      this.setStatus(e instanceof Error ? e.message : String(e), 'alert');
+      this.setStatus(e instanceof Error ? e.message : String(e), "alert");
     } finally {
       this.seekRunning = false;
       if (this.seekQueue !== 0) void this.applySeekQueue();
@@ -2204,16 +2212,19 @@ export class Tui {
     const item = this.items[Math.max(queueStartIndex(this.items), this.selected)];
     if (!item || item.pending) return;
     let removed = 0;
-    void this.action(() => `removed ${removed} from queue`, async () => {
-      const res = await this.client.removeQueueItems([item.index]);
-      if (res.removed <= 0) throw new Error('could not remove from the queue');
-      removed = res.removed;
-      const items = await this.client.queueItems().catch(() => null);
-      if (items) {
-        this.applyQueueItems(items);
-        this.lastQueueAt = Date.now();
-      }
-    });
+    void this.action(
+      () => `removed ${removed} from queue`,
+      async () => {
+        const res = await this.client.removeQueueItems([item.index]);
+        if (res.removed <= 0) throw new Error("could not remove from the queue");
+        removed = res.removed;
+        const items = await this.client.queueItems().catch(() => null);
+        if (items) {
+          this.applyQueueItems(items);
+          this.lastQueueAt = Date.now();
+        }
+      },
+    );
   }
 
   /** First queue row worth drawing: what is playing now, not what has played. */
@@ -2234,7 +2245,12 @@ export class Tui {
     this.canvas.clear();
 
     if (w < 44 || h < 11) {
-      this.canvas.text(1, Math.floor(h / 2), truncate('terminal too small — need 44x11', w - 2), fg(THEME.alert));
+      this.canvas.text(
+        1,
+        Math.floor(h / 2),
+        truncate("terminal too small — need 44x11", w - 2),
+        fg(THEME.alert),
+      );
       this.flush();
       return;
     }
@@ -2243,7 +2259,7 @@ export class Tui {
     this.drawBody();
     this.drawFooter();
     if (this.search.open) this.drawSearchModal();
-    else if (this.info.status !== 'closed') this.drawInfoCard();
+    else if (this.info.status !== "closed") this.drawInfoCard();
     this.flush();
   }
 
@@ -2256,36 +2272,40 @@ export class Tui {
   private drawHeader() {
     const w = this.w;
     const p = this.probe;
-    const title = p?.title ?? (this.error ? 'Player unavailable' : 'Connecting…');
-    const icon = p?.playing ? '▶' : '‖';
+    const title = p?.title ?? (this.error ? "Player unavailable" : "Connecting…");
+    const icon = p?.playing ? "▶" : "‖";
 
     const total = this.duration;
-    const dur = total ? `${clock(this.elapsed)} / ${clock(total)}` : p?.time ?? '';
+    const dur = total ? `${clock(this.elapsed)} / ${clock(total)}` : (p?.time ?? "");
     const right = `${icon} ${dur}`.trim();
     // A filled mode pill after the clock: always visible, not another dim badge.
-    const mode = this.offline ? ' OFFLINE ' : ' ONLINE ';
+    const mode = this.offline ? " OFFLINE " : " ONLINE ";
     const modeColor = this.offline ? THEME.alert : THEME.ok;
     const modeX = w - textWidth(mode) - 1;
     const rightX = modeX - textWidth(right) - 1;
     const titleMax = Math.max(8, rightX - 4);
 
-    this.canvas.text(0, 0, ' ♪ ', fg(THEME.violet, { bold: true }));
+    this.canvas.text(0, 0, " ♪ ", fg(THEME.violet, { bold: true }));
     this.canvas.text(3, 0, truncate(title, titleMax), fg(THEME.amberBright, { bold: true }));
-    this.canvas.text(modeX, 0, mode, { fg: '#1b1510', bg: modeColor, bold: true });
+    this.canvas.text(modeX, 0, mode, { fg: "#1b1510", bg: modeColor, bold: true });
     this.canvas.text(rightX, 0, right, fg(THEME.muted));
 
-    const parts = (p?.byline ?? '').split(' • ');
-    const meta = [parts[0], parts[1]].filter(Boolean).join(' · ');
-    const badges: string[] = [`${this.autoVis ? 'AUTO' : 'VIS'} ${this.scene.modeId}`];
-    if (this.syncing) badges.push(this.syncBlocking ? 'SYNCING' : 'CHECKING');
-    if (p?.shuffle && !/off/i.test(p.shuffle) && p.shuffle !== 'Shuffle') badges.push('SHUF');
-    if (p?.repeat && /all|one/i.test(p.repeat)) badges.push(p.repeat.includes('one') ? 'REP1' : 'REP ALL');
+    const parts = (p?.byline ?? "").split(" • ");
+    const meta = [parts[0], parts[1]].filter(Boolean).join(" · ");
+    const badges: string[] = [`${this.autoVis ? "AUTO" : "VIS"} ${this.scene.modeId}`];
+    if (this.syncing) badges.push(this.syncBlocking ? "SYNCING" : "CHECKING");
+    if (p?.shuffle && !/off/i.test(p.shuffle) && p.shuffle !== "Shuffle") badges.push("SHUF");
+    if (p?.repeat && /all|one/i.test(p.repeat))
+      badges.push(p.repeat.includes("one") ? "REP1" : "REP ALL");
     const loop = loopBadge(p?.loopA ?? null, p?.loopB ?? null, clock);
     if (loop) badges.push(loop);
-    if (p?.muted) badges.push('MUTED');
+    if (p?.muted) badges.push("MUTED");
     if (this.toChromePending > 0) badges.push(`↑ ${this.toChromePending} TO CHROME`);
-    if (p && this.tapOff && p.hasVideo && p.playing) badges.push('NO AUDIO TAP');
-    const badgeText = badges.join('  ');
+    if (this.inventoryStatus === "unexpected-zero" || this.inventoryStatus === "read-error") {
+      badges.push("⚠ DOWNLOADS LOST?");
+    }
+    if (p && this.tapOff && p.hasVideo && p.playing) badges.push("NO AUDIO TAP");
+    const badgeText = badges.join("  ");
     this.canvas.text(3, 2, truncate(meta, Math.max(8, w - badgeText.length - 8)), fg(THEME.muted));
     if (badgeText) this.canvas.text(w - badgeText.length - 1, 2, badgeText, fg(THEME.amberDim));
 
@@ -2297,7 +2317,7 @@ export class Tui {
     const w = this.w;
     const total = this.duration;
     if (!total) {
-      this.canvas.hline(0, row, w, '─', fg(THEME.faint, { dim: true }));
+      this.canvas.hline(0, row, w, "─", fg(THEME.faint, { dim: true }));
       return;
     }
     const p = this.probe;
@@ -2306,25 +2326,25 @@ export class Tui {
     cells.forEach((cell, x) => {
       let style;
       switch (cell.kind) {
-        case 'played':
+        case "played":
           style = fg(lerpHex(THEME.ember, THEME.amber, x / span));
           break;
-        case 'loopPlayed':
+        case "loopPlayed":
           style = fg(lerpHex(THEME.violetDim, THEME.violet, x / span), { bold: true });
           break;
-        case 'loopRest':
+        case "loopRest":
           style = fg(THEME.violet);
           break;
-        case 'markA':
-        case 'markB':
+        case "markA":
+        case "markB":
           // A waiting loop (start only) shows a dimmer start marker.
-          style = fg(p?.loopB == null ? THEME.violet : '#d9c8ff', { bold: true });
+          style = fg(p?.loopB == null ? THEME.violet : "#d9c8ff", { bold: true });
           break;
-        case 'head':
+        case "head":
           style = fg(THEME.amberBright, { bold: true });
           break;
-        case 'headA':
-        case 'headB':
+        case "headA":
+        case "headB":
           // Playhead on a loop marker: the marker's thin bar in the playhead's colour.
           style = fg(THEME.amberBright, { bold: true });
           break;
@@ -2340,16 +2360,20 @@ export class Tui {
     let color: string = THEME.alert;
     if (this.syncing) {
       msg = this.syncBlocking
-        ? '↻ syncing downloads in the background'
-        : '↻ checking Chrome for new downloads';
+        ? "↻ syncing downloads in the background"
+        : "↻ checking Chrome for new downloads";
       color = THEME.amberDim;
     } else if (this.error) {
       msg = `! ${this.error}`;
+    } else if (this.inventoryBanner) {
+      msg = `! ${this.inventoryBanner}`;
+    } else if (this.inventoryWarning) {
+      msg = `! ${this.inventoryWarning}`;
     } else if (this.offline) {
-      msg = 'OFFLINE mode · downloads only · press o to go online';
+      msg = "OFFLINE mode · downloads only · press o to go online";
       color = THEME.alert;
     } else if (this.stalled) {
-      msg = '◌ buffering — connection looks slow';
+      msg = "◌ buffering — connection looks slow";
       color = THEME.muted;
     }
     if (!msg) return;
@@ -2369,7 +2393,7 @@ export class Tui {
 
     if (!q) return;
     const sepX = q.x - 1;
-    this.canvas.vline(sepX, q.top, q.h, '│', fg(THEME.faint, { dim: true }));
+    this.canvas.vline(sepX, q.top, q.h, "│", fg(THEME.faint, { dim: true }));
     this.drawQueue(q.x, q.top, q.w, q.h);
   }
 
@@ -2380,20 +2404,20 @@ export class Tui {
     if (w < 10 || h < 5) return;
     this.canvas.clip(x, y, w, h);
 
-    const base = '#1b1510';
+    const base = "#1b1510";
     const border = fg(THEME.amber, { bg: base });
     const right = x + w - 1;
     const bottom = y + h - 1;
-    this.canvas.hline(x + 1, y, w - 2, '─', border);
-    this.canvas.hline(x + 1, bottom, w - 2, '─', border);
-    this.canvas.vline(x, y + 1, h - 2, '│', border);
-    this.canvas.vline(right, y + 1, h - 2, '│', border);
-    this.canvas.set(x, y, '╭', border);
-    this.canvas.set(right, y, '╮', border);
-    this.canvas.set(x, bottom, '╰', border);
-    this.canvas.set(right, bottom, '╯', border);
+    this.canvas.hline(x + 1, y, w - 2, "─", border);
+    this.canvas.hline(x + 1, bottom, w - 2, "─", border);
+    this.canvas.vline(x, y + 1, h - 2, "│", border);
+    this.canvas.vline(right, y + 1, h - 2, "│", border);
+    this.canvas.set(x, y, "╭", border);
+    this.canvas.set(right, y, "╮", border);
+    this.canvas.set(x, bottom, "╰", border);
+    this.canvas.set(right, bottom, "╯", border);
     const filters = filterLabel(parseQuery(this.search.query));
-    const title = truncate(filters ? `Search · ${filters}` : 'Search', w - 6);
+    const title = truncate(filters ? `Search · ${filters}` : "Search", w - 6);
     this.canvas.text(x + 2, y, ` ${title} `, fg(THEME.amberBright, { bg: base, bold: true }));
 
     this.drawSearch(x + 1, y + 1, w - 2, h - 2);
@@ -2402,65 +2426,68 @@ export class Tui {
   /** The `i` card's text, already wrapped to the card's inner width. */
   private infoLines(width: number): { text: string; tone: InfoTone }[] {
     const info = this.info;
-    if (info.status === 'loading') return [{ text: 'looking up credits…', tone: 'note' }];
-    if (info.status === 'error') {
-      return [{ text: `could not load info: ${info.error ?? 'unknown error'}`, tone: 'note' }];
+    if (info.status === "loading") return [{ text: "looking up credits…", tone: "note" }];
+    if (info.status === "error") {
+      return [{ text: `could not load info: ${info.error ?? "unknown error"}`, tone: "note" }];
     }
     const data = info.data;
-    if (!data) return [{ text: 'no info', tone: 'note' }];
+    if (!data) return [{ text: "no info", tone: "note" }];
 
     const lines: { text: string; tone: InfoTone }[] = [];
-    lines.push({ text: data.track.title, tone: 'title' });
+    lines.push({ text: data.track.title, tone: "title" });
 
-    const albumBits = [data.album?.title ?? data.track.album, data.album?.year, data.album?.label]
-      .filter(Boolean);
-    if (albumBits.length) lines.push({ text: albumBits.join(' · '), tone: 'meta' });
+    const albumBits = [
+      data.album?.title ?? data.track.album,
+      data.album?.year,
+      data.album?.label,
+    ].filter(Boolean);
+    if (albumBits.length) lines.push({ text: albumBits.join(" · "), tone: "meta" });
 
     const rec = data.recording;
     const recorded = formatDate(rec?.date);
     if (recorded || rec?.studio) {
-      const where = rec?.studio ? ` · ${rec.studio}` : '';
-      lines.push({ text: `Recorded ${recorded ?? 'date unknown'}${where}`, tone: 'meta' });
+      const where = rec?.studio ? ` · ${rec.studio}` : "";
+      lines.push({ text: `Recorded ${recorded ?? "date unknown"}${where}`, tone: "meta" });
     }
 
     if (data.credits.length) {
-      lines.push({ text: '', tone: 'note' });
-      lines.push({ text: 'PERSONNEL', tone: 'section' });
+      lines.push({ text: "", tone: "note" });
+      lines.push({ text: "PERSONNEL", tone: "section" });
       const groups = groupCredits(data.credits);
       const labels = groups.map((g) => (g.detail ? `${g.role} · ${g.detail}` : g.role));
       const roleWidth = Math.min(18, Math.max(...labels.map((l) => l.length)));
       groups.forEach((group, i) => {
         const prefix = `  ${labels[i].padEnd(roleWidth)}  `;
-        const wrapped = wrapText(group.names.join(', '), Math.max(8, width - prefix.length));
+        const wrapped = wrapText(group.names.join(", "), Math.max(8, width - prefix.length));
         wrapped.forEach((text, row) => {
           lines.push({
-            text: `${row === 0 ? prefix : ' '.repeat(prefix.length)}${text}`,
-            tone: 'credit',
+            text: `${row === 0 ? prefix : " ".repeat(prefix.length)}${text}`,
+            tone: "credit",
           });
         });
       });
     }
 
     if (data.notes.length) {
-      lines.push({ text: '', tone: 'note' });
-      lines.push({ text: 'NOTES', tone: 'section' });
+      lines.push({ text: "", tone: "note" });
+      lines.push({ text: "NOTES", tone: "section" });
       for (const note of data.notes) {
-        const mark = note.kind === 'fact' ? '★' : '▸';
+        const mark = note.kind === "fact" ? "★" : "▸";
         for (const [row, text] of wrapText(note.text, Math.max(8, width - 4)).entries()) {
           lines.push({
-            text: `  ${row === 0 ? mark : ' '} ${text}`,
-            tone: note.kind === 'fact' ? 'fact' : 'meta',
+            text: `  ${row === 0 ? mark : " "} ${text}`,
+            tone: note.kind === "fact" ? "fact" : "meta",
           });
         }
       }
     }
 
-    lines.push({ text: '', tone: 'note' });
+    lines.push({ text: "", tone: "note" });
     lines.push({
       text: `Sources: ${data.sources
-        .map((s) => `${s.name}${s.ok ? '' : ` (${s.detail})`}`)
-        .join(' · ')}`,
-      tone: 'note',
+        .map((s) => `${s.name}${s.ok ? "" : ` (${s.detail})`}`)
+        .join(" · ")}`,
+      tone: "note",
     });
     return lines;
   }
@@ -2472,23 +2499,23 @@ export class Tui {
     if (w < 12 || h < 6) return;
     this.canvas.clip(x, y, w, h);
 
-    const base = '#1b1510';
+    const base = "#1b1510";
     const border = fg(THEME.amber, { bg: base });
     const right = x + w - 1;
     const bottom = y + h - 1;
-    for (let row = 0; row < h; row++) this.canvas.fill(x, y + row, w, ' ', { bg: base });
-    this.canvas.hline(x + 1, y, w - 2, '─', border);
-    this.canvas.hline(x + 1, bottom, w - 2, '─', border);
-    this.canvas.vline(x, y + 1, h - 2, '│', border);
-    this.canvas.vline(right, y + 1, h - 2, '│', border);
-    this.canvas.set(x, y, '╭', border);
-    this.canvas.set(right, y, '╮', border);
-    this.canvas.set(x, bottom, '╰', border);
-    this.canvas.set(right, bottom, '╯', border);
+    for (let row = 0; row < h; row++) this.canvas.fill(x, y + row, w, " ", { bg: base });
+    this.canvas.hline(x + 1, y, w - 2, "─", border);
+    this.canvas.hline(x + 1, bottom, w - 2, "─", border);
+    this.canvas.vline(x, y + 1, h - 2, "│", border);
+    this.canvas.vline(right, y + 1, h - 2, "│", border);
+    this.canvas.set(x, y, "╭", border);
+    this.canvas.set(right, y, "╮", border);
+    this.canvas.set(x, bottom, "╰", border);
+    this.canvas.set(right, bottom, "╯", border);
     this.canvas.text(
       x + 2,
       y,
-      this.info.queued ? ' Song info · queued ' : ' Song info ',
+      this.info.queued ? " Song info · queued " : " Song info ",
       fg(THEME.amberBright, { bg: base, bold: true }),
     );
 
@@ -2501,26 +2528,26 @@ export class Tui {
 
     lines.slice(scroll, scroll + bodyH).forEach((line, i) => {
       const color =
-        line.tone === 'title'
+        line.tone === "title"
           ? THEME.amberBright
-          : line.tone === 'section'
+          : line.tone === "section"
             ? THEME.amber
-            : line.tone === 'fact'
+            : line.tone === "fact"
               ? THEME.violet
-              : line.tone === 'credit'
+              : line.tone === "credit"
                 ? THEME.text
-                : line.tone === 'note'
+                : line.tone === "note"
                   ? THEME.faint
                   : THEME.muted;
       this.canvas.text(
         x + 2,
         y + 1 + i,
         truncate(line.text, inner),
-        fg(color, { bg: base, bold: line.tone === 'title' || line.tone === 'section' }),
+        fg(color, { bg: base, bold: line.tone === "title" || line.tone === "section" }),
       );
     });
 
-    const help = ' i/esc close · j/k scroll ';
+    const help = " i/esc close · j/k scroll ";
     this.canvas.text(x + 2, bottom, help, fg(THEME.faint, { bg: base, dim: true }));
     if (lines.length > bodyH) {
       const hint = ` ${scroll + 1}-${Math.min(lines.length, scroll + bodyH)}/${lines.length} `;
@@ -2534,49 +2561,46 @@ export class Tui {
   private detailRows(result: SearchResult): DetailRow[] {
     const detail = this.search.detail;
     if (!detail) return [];
-    if (detail.status === 'loading') return [{ text: 'loading details…', tone: 'note' }];
-    if (detail.status === 'error') {
+    if (detail.status === "loading") return [{ text: "loading details…", tone: "note" }];
+    if (detail.status === "error") {
       return [
         {
-          text: `could not load details: ${detail.error ?? 'unknown error'}`,
-          tone: 'note',
+          text: `could not load details: ${detail.error ?? "unknown error"}`,
+          tone: "note",
         },
       ];
     }
 
     const data = detail.data;
     if (!data) return [];
-    const rows: DetailRow[] = data.heading.map((text) => ({ text, tone: 'meta' }));
-    const flags = [
-      result.downloaded ? 'downloaded' : '',
-      result.library ? 'in your library' : '',
-    ]
+    const rows: DetailRow[] = data.heading.map((text) => ({ text, tone: "meta" }));
+    const flags = [result.downloaded ? "downloaded" : "", result.library ? "in your library" : ""]
       .filter(Boolean)
-      .join(' · ');
-    if (flags) rows.push({ text: flags, tone: 'meta' });
+      .join(" · ");
+    if (flags) rows.push({ text: flags, tone: "meta" });
     for (const line of data.lines ?? []) {
-      rows.push({ text: line.text, tone: line.tone ?? 'meta' });
+      rows.push({ text: line.text, tone: line.tone ?? "meta" });
     }
     data.tracks.forEach((track, i) => {
       const badge = this.downloaded(track.videoId)
-        ? '💾 '
+        ? "💾 "
         : this.trackDownloading(track.videoId)
-          ? '⏳ '
-          : '';
+          ? "⏳ "
+          : "";
       rows.push({
         text: `${badge}${i + 1}. ${track.title}`,
         duration: track.duration,
-        tone: 'track',
+        tone: "track",
         trackIndex: i,
       });
     });
-    return rows.length ? rows : [{ text: 'no details', tone: 'note' }];
+    return rows.length ? rows : [{ text: "no details", tone: "note" }];
   }
 
   private drawSearch(x: number, y: number, w: number, h: number) {
     if (w < 8 || h < 3) return;
-    const base = '#1b1510';
-    for (let r = 0; r < h; r++) this.canvas.fill(x, y + r, w, ' ', { bg: base });
+    const base = "#1b1510";
+    for (let r = 0; r < h; r++) this.canvas.fill(x, y + r, w, " ", { bg: base });
 
     const s = this.search;
     const parsed = parseQuery(s.query);
@@ -2586,13 +2610,13 @@ export class Tui {
 
     const status = this.syncing
       ? this.syncBlocking
-        ? 'syncing downloads…'
-        : 'checking downloads…'
+        ? "syncing downloads…"
+        : "checking downloads…"
       : busy
-        ? 'searching…'
+        ? "searching…"
         : searching
-          ? `${s.results.length} result${s.results.length === 1 ? '' : 's'}`
-          : '';
+          ? `${s.results.length} result${s.results.length === 1 ? "" : "s"}`
+          : "";
     const statusW = status ? textWidth(status) + 1 : 0;
 
     const chars = [...s.query];
@@ -2600,10 +2624,10 @@ export class Tui {
     const cursor = Math.max(0, Math.min(chars.length, s.cursor));
     const skipped = scrollStart(chars, cursor, room, textWidth);
 
-    this.canvas.text(x + 1, y, '/', fg(THEME.amber, { bold: true, bg: base }));
+    this.canvas.text(x + 1, y, "/", fg(THEME.amber, { bold: true, bg: base }));
     // Filter words (s:, a:, p:, @artist) light up as they are recognised.
     const inputEnd = x + 3 + room;
-    const editing = s.focus === 'input';
+    const editing = s.focus === "input";
     let colX = x + 3;
     for (let i = skipped; i < chars.length; i++) {
       const cw = textWidth(chars[i]);
@@ -2620,20 +2644,20 @@ export class Tui {
       colX += cw;
     }
     if (editing && cursor >= chars.length && colX < inputEnd) {
-      this.canvas.text(colX, y, '▌', fg(THEME.amberBright, { bg: base }));
+      this.canvas.text(colX, y, "▌", fg(THEME.amberBright, { bg: base }));
     }
     if (status) {
       this.canvas.text(x + w - statusW, y, status, fg(THEME.faint, { bg: base }));
     }
 
     const choose =
-      s.focus === 'results'
+      s.focus === "results"
         ? s.track !== null
-          ? '↑↓ tracks · ← close · enter play · q queue · D download · esc close'
+          ? "↑↓ tracks · ← close · enter play · q queue · D download · esc close"
           : s.expanded
-            ? '↑↓ choose · ← close · enter play · q queue · D download · esc close'
-            : '↑↓ choose · → details · enter play · q queue · D download · esc close'
-        : '↓ choose · enter play · esc close';
+            ? "↑↓ choose · ← close · enter play · q queue · D download · esc close"
+            : "↑↓ choose · → details · enter play · q queue · D download · esc close"
+        : "↓ choose · enter play · esc close";
     const hint = s.error
       ? `! ${s.error}`
       : this.offline && this.offlineError
@@ -2658,23 +2682,31 @@ export class Tui {
         [
           parsed.kind
             ? `Type to search ${filterLabel(parsed).toLowerCase()}.`
-            : 'Type to search songs, albums and playlists.',
+            : "Type to search songs, albums and playlists.",
           THEME.muted,
         ],
-        ['enter plays right away — ↓ then → for details, q to queue only, D to download.', THEME.faint],
-        ['', THEME.faint],
-        ['Filters:  s: songs   a: albums   p: playlists   @artist', THEME.amberDim],
-        ['e.g.  a: @miles davis   ·   s: so what @miles   ·   p: late night jazz', THEME.faint],
+        [
+          "enter plays right away — ↓ then → for details, q to queue only, D to download.",
+          THEME.faint,
+        ],
+        ["", THEME.faint],
+        ["Filters:  s: songs   a: albums   p: playlists   @artist", THEME.amberDim],
+        ["e.g.  a: @miles davis   ·   s: so what @miles   ·   p: late night jazz", THEME.faint],
       ];
       help.slice(0, rows).forEach(([line, color], i) => {
-        this.canvas.text(x + 1, y + 2 + i, truncate(line, w - 2), fg(color, { bg: base, dim: color === THEME.faint }));
+        this.canvas.text(
+          x + 1,
+          y + 2 + i,
+          truncate(line, w - 2),
+          fg(color, { bg: base, dim: color === THEME.faint }),
+        );
       });
       return;
     }
 
     if (!s.results.length) {
       const msg = waitingDownloads
-        ? 'reading downloads…'
+        ? "reading downloads…"
         : busy
           ? `searching “${s.query.trim()}”…`
           : `no matches for “${s.query.trim()}”`;
@@ -2690,18 +2722,14 @@ export class Tui {
     const compact = w < 56;
     const detail = s.expanded ? this.detailRows(s.results[s.selected]) : [];
     const trackSelected =
-      s.track !== null && detail.some((line) => line.trackIndex === s.track)
-        ? s.track
-        : null;
+      s.track !== null && detail.some((line) => line.trackIndex === s.track) ? s.track : null;
     const heights = s.results.map(
       (_, i) => 1 + (s.expanded && i === s.selected ? detail.length : 0),
     );
     const totalRows = heights.reduce((sum, n) => sum + n, 0);
     const before = heights.slice(0, s.selected).reduce((sum, n) => sum + n, 0);
     const trackRow =
-      trackSelected === null
-        ? -1
-        : detail.findIndex((line) => line.trackIndex === trackSelected);
+      trackSelected === null ? -1 : detail.findIndex((line) => line.trackIndex === trackSelected);
     const selectedRow = before + (trackRow >= 0 ? 1 + trackRow : 0);
     const topRow = Math.max(
       0,
@@ -2741,40 +2769,36 @@ export class Tui {
     isSel: boolean,
     compact: boolean,
   ) {
-    const rowBg = isSel ? '#33281c' : '#1b1510';
-    if (isSel) this.canvas.fill(x, rowY, w, ' ', { bg: rowBg });
+    const rowBg = isSel ? "#33281c" : "#1b1510";
+    if (isSel) this.canvas.fill(x, rowY, w, " ", { bg: rowBg });
 
     this.canvas.text(
       x,
       rowY,
-      isSel ? '▸' : ' ',
+      isSel ? "▸" : " ",
       fg(isSel ? THEME.amberBright : THEME.faint, { bg: rowBg }),
     );
 
-    const tag = item.kind === 'song' ? 'SONG' : item.kind === 'album' ? 'ALBUM' : 'PLAYLIST';
-    const tagColor = item.kind === 'song' ? THEME.amber : item.kind === 'album' ? THEME.violet : THEME.ok;
+    const tag = item.kind === "song" ? "SONG" : item.kind === "album" ? "ALBUM" : "PLAYLIST";
+    const tagColor =
+      item.kind === "song" ? THEME.amber : item.kind === "album" ? THEME.violet : THEME.ok;
     const tagText = compact ? tag[0] : tag.padEnd(8);
-    this.canvas.text(
-      x + 2,
-      rowY,
-      tagText,
-      fg(tagColor, { bg: rowBg, bold: isSel, dim: !isSel }),
-    );
+    this.canvas.text(x + 2, rowY, tagText, fg(tagColor, { bg: rowBg, bold: isSel, dim: !isSel }));
 
     const left = x + 2 + textWidth(tagText) + 1;
     // Reserve the floppy's columns on every row so titles stay aligned.
     const badgeW = 3;
     const titleX = left + badgeW;
-    const source = item.library ? 'LIB' : '';
-    const meta = [source, item.meta].filter(Boolean).join('  ');
+    const source = item.library ? "LIB" : "";
+    const meta = [source, item.meta].filter(Boolean).join("  ");
     const metaW = meta ? textWidth(meta) + 1 : 1;
     const rightX = x + w - metaW;
     const titleMax = Math.max(4, rightX - titleX - 1);
     const title = truncate(item.title, titleMax);
     if (item.downloaded) {
-      this.canvas.text(left, rowY, '💾', fg(THEME.ok, { bg: rowBg }));
+      this.canvas.text(left, rowY, "💾", fg(THEME.ok, { bg: rowBg }));
     } else if (this.resultDownloading(item)) {
-      this.canvas.text(left, rowY, '⏳', fg(THEME.amber, { bg: rowBg }));
+      this.canvas.text(left, rowY, "⏳", fg(THEME.amber, { bg: rowBg }));
     }
     this.canvas.text(titleX, rowY, title, {
       fg: THEME.text,
@@ -2785,7 +2809,7 @@ export class Tui {
     const used = titleX + textWidth(title);
     const bylineRoom = rightX - used - 3;
     if (bylineRoom > 3) {
-      this.canvas.text(used, rowY, ' · ', fg(THEME.faint, { bg: rowBg }));
+      this.canvas.text(used, rowY, " · ", fg(THEME.faint, { bg: rowBg }));
       this.canvas.text(
         used + 3,
         rowY,
@@ -2807,19 +2831,13 @@ export class Tui {
     }
   }
 
-  private drawSearchDetailRow(
-    x: number,
-    w: number,
-    rowY: number,
-    row: DetailRow,
-    isSel: boolean,
-  ) {
-    const bg = isSel ? '#33281c' : '#241c13';
-    this.canvas.fill(x, rowY, w, ' ', { bg });
+  private drawSearchDetailRow(x: number, w: number, rowY: number, row: DetailRow, isSel: boolean) {
+    const bg = isSel ? "#33281c" : "#241c13";
+    this.canvas.fill(x, rowY, w, " ", { bg });
     this.canvas.text(
       x + 2,
       rowY,
-      isSel ? '▸' : '│',
+      isSel ? "▸" : "│",
       fg(isSel ? THEME.amberBright : THEME.amberDim, { bg }),
     );
     const left = x + 4;
@@ -2827,11 +2845,11 @@ export class Tui {
     const durW = row.duration ? textWidth(row.duration) : 0;
     const textW = Math.max(4, right - left - (durW ? durW + 1 : 0));
     const color =
-      row.tone === 'track'
+      row.tone === "track"
         ? THEME.muted
-        : row.tone === 'note'
+        : row.tone === "note"
           ? THEME.faint
-          : row.tone === 'fact'
+          : row.tone === "fact"
             ? THEME.violet
             : THEME.text;
     this.canvas.text(
@@ -2841,7 +2859,7 @@ export class Tui {
       fg(isSel ? THEME.text : color, {
         bg,
         bold: isSel,
-        dim: row.tone === 'note' && !isSel,
+        dim: row.tone === "note" && !isSel,
       }),
     );
     if (row.duration) {
@@ -2858,7 +2876,7 @@ export class Tui {
     const items = this.visibleQueueItems();
     const start = this.queueStart();
     const shown = Math.max(0, items.length - start);
-    this.canvas.text(x + 1, y, 'QUEUE', fg(THEME.amberDim, { bold: true }));
+    this.canvas.text(x + 1, y, "QUEUE", fg(THEME.amberDim, { bold: true }));
     const count = `${shown}`;
     this.canvas.text(x + w - count.length - 1, y, count, fg(THEME.faint));
 
@@ -2887,25 +2905,20 @@ export class Tui {
           : isCur
             ? fg(THEME.amber, { bold: true })
             : fg(THEME.muted);
-      const style: Style = isSel ? { ...base, bg: '#33281c' } : base;
-      const bg = isSel ? { bg: '#33281c' } : null;
+      const style: Style = isSel ? { ...base, bg: "#33281c" } : base;
+      const bg = isSel ? { bg: "#33281c" } : null;
 
-      const playMarker = isCur ? '▶' : isPending ? '…' : ' ';
-      const len = item.length ?? '';
+      const playMarker = isCur ? "▶" : isPending ? "…" : " ";
+      const len = item.length ?? "";
       const titleW = w - 3 - (len ? len.length + 1 : 0);
       const title = truncate(item.title, Math.max(4, titleW));
-      this.canvas.fill(x, rowY, w, ' ', bg);
-      this.canvas.text(
-        x,
-        rowY,
-        playMarker,
-        isCur ? { fg: THEME.amber, bold: true, ...bg } : style,
-      );
+      this.canvas.fill(x, rowY, w, " ", bg);
+      this.canvas.text(x, rowY, playMarker, isCur ? { fg: THEME.amber, bold: true, ...bg } : style);
       this.canvas.text(x + 1, rowY, title, style);
       if (len) this.canvas.text(x + w - len.length - 1, rowY, len, isSel ? style : fg(THEME.faint));
 
       if (perItem === 1) continue;
-      const artist = primaryByline(item.byline) || item.byline || '';
+      const artist = primaryByline(item.byline) || item.byline || "";
       if (!artist) continue;
       const artistBase =
         missing || isPending
@@ -2913,9 +2926,9 @@ export class Tui {
           : isCur
             ? fg(THEME.amberDim)
             : fg(THEME.faint);
-      const artistStyle: Style = isSel ? { ...artistBase, bg: '#33281c' } : artistBase;
+      const artistStyle: Style = isSel ? { ...artistBase, bg: "#33281c" } : artistBase;
       const artistY = rowY + 1;
-      this.canvas.fill(x, artistY, w, ' ', bg);
+      this.canvas.fill(x, artistY, w, " ", bg);
       this.canvas.text(x + 2, artistY, truncate(artist, Math.max(4, w - 3)), artistStyle);
     }
   }
@@ -2924,25 +2937,25 @@ export class Tui {
     const y = this.h - 1;
     const w = this.w;
     let left = w >= 120 ? keys : w >= 85 ? keysMedium : keysShort;
-    let right = '';
+    let right = "";
 
     if (Date.now() < this.statusUntil && this.status) {
       right = this.status;
       const room = Math.max(0, w - right.length - 4);
       left = truncate(left, room);
     } else if (this.syncing) {
-      right = this.syncBlocking ? 'syncing downloads…' : 'checking downloads…';
+      right = this.syncBlocking ? "syncing downloads…" : "checking downloads…";
     } else if (this.busy) {
-      right = 'working…';
+      right = "working…";
     }
 
     this.canvas.text(1, y, left, fg(THEME.faint, { dim: true }));
     if (right) {
       const color = this.syncing
         ? THEME.amberDim
-        : this.tone === 'alert'
+        : this.tone === "alert"
           ? THEME.alert
-          : this.tone === 'ok'
+          : this.tone === "ok"
             ? THEME.ok
             : THEME.muted;
       this.canvas.text(w - right.length - 1, y, right, fg(color));
