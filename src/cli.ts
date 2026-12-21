@@ -1209,7 +1209,10 @@ program
           log('No downloads found in the player profile or the Chrome profile.');
         }
         const json = reportJson(report);
-        const inspected = await inspectDownloads({ chromeProfile: opts.profile }).catch(() => null);
+        const inspected =
+          source === 'chrome-profile'
+            ? null
+            : await inspectDownloads({ chromeProfile: opts.profile }).catch(() => null);
         if (inspected && inspected.inventory.status !== 'ok') {
           json.inventory = inspected.inventory;
           if (inspected.inventory.summary) log(inspected.inventory.summary);
@@ -1312,7 +1315,7 @@ program
             `${res.chromeOnly} download${res.chromeOnly === 1 ? '' : 's'} still only in Chrome — run ytm sync`,
           );
         }
-        if (res.inventory?.suspicious) {
+        if (res.inventory && res.inventory.status !== 'ok') {
           if (res.inventory.summary) lines.unshift(res.inventory.summary);
           if (res.blocked) {
             lines.push('sync refused to replace stores because the download inventory looks lost');
@@ -1421,18 +1424,18 @@ program
     } catch (e) {
       report.api = { error: e instanceof Error ? e.message : String(e) };
     }
+    try {
+      const inspected = await inspectDownloads();
+      if (inspected.inventory.status !== 'ok') report.inventory = inspected.inventory;
+    } catch {
+      /* diagnostics stay best-effort */
+    }
     if ((report.player as { running?: boolean })?.running) {
       try {
         const idx = await loadOfflineIndex(client);
         report.downloads = { albums: idx.albums.size, tracks: idx.tracks.size };
       } catch (e) {
         report.downloads = { error: e instanceof Error ? e.message : String(e) };
-      }
-      try {
-        const inspected = await inspectDownloads();
-        if (inspected.inventory.status !== 'ok') report.inventory = inspected.inventory;
-      } catch {
-        /* diagnostics stay best-effort */
       }
       try {
         report.playback = await client.nowPlaying();

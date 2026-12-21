@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import {
   replacePlayerStores,
   syncChromeDownloads,
+  inspectDownloads,
   type SyncDeps,
   type DownloadKeys,
 } from './sync.js';
@@ -553,28 +554,42 @@ test('unexpected zero in one profile warns while first-use empty does not', asyn
       },
       check: true,
     });
-    assert.equal(firstUse.inventory, undefined);
+    assert.equal(firstUse.inventory?.status, 'first-use-empty');
+    assert.equal(firstUse.inventory?.suspicious, false);
     assert.equal(firstUse.upToDate, true);
 
     // Establish inventory from a nonempty read in both profiles.
     const seed = { ...deps, readPlayer: async () => keys(['track-1']) };
     await syncChromeDownloads({ stateDir: f.stateDir, deps: seed, check: true });
     // Only the player unexpectedly drops to zero.
-    const zero = await syncChromeDownloads({
+    const zeroDeps = {
+      ...seed,
+      readPlayer: async () => keys([]),
+      readChrome: async () => keys(['track-1']),
+      readTarget: async () => keys(['track-1']),
+    };
+    // Inspecting (status/doctor) still flags the one-sided loss before any sync.
+    const inspected = await inspectDownloads({
+      chromeProfile: f.chromeProfile,
+      playerProfile: f.playerProfile,
       stateDir: f.stateDir,
-      deps: {
-        ...seed,
-        readPlayer: async () => keys([]),
-        readChrome: async () => keys(['track-1']),
-      },
-      check: true,
+      deps: zeroDeps,
     });
-    assert.equal(zero.inventory?.status, 'unexpected-zero');
-    assert.equal(zero.inventory?.warnings.length, 1);
-    assert.equal(zero.inventory?.warnings[0].source, 'player');
-    assert.equal(zero.inventory?.bothProfilesEmpty, false);
+    assert.equal(inspected.inventory.status, 'unexpected-zero');
+    assert.equal(inspected.inventory.warnings.length, 1);
+    assert.equal(inspected.inventory.warnings[0].source, 'player');
+    assert.equal(inspected.inventory.bothProfilesEmpty, false);
+    // Normal sync recovers the empty player from the intact Chrome store and
+    // reports a healthy inventory afterwards (no lingering false warning).
+    const recovered = await syncChromeDownloads({
+      stateDir: f.stateDir,
+      deps: zeroDeps,
+      check: false,
+    });
+    assert.equal(recovered.pulled, true);
+    assert.equal(recovered.inventory, undefined);
 
-    // Both profiles drop to zero.
+    // Both profiles drop to zero: this cannot be recovered and blocks.
     const both = await syncChromeDownloads({
       stateDir: f.stateDir,
       deps: { ...seed, readPlayer: async () => keys([]), readChrome: async () => keys([]) },
@@ -582,6 +597,7 @@ test('unexpected zero in one profile warns while first-use empty does not', asyn
     });
     assert.equal(both.inventory?.warnings.length, 2);
     assert.equal(both.inventory?.bothProfilesEmpty, true);
+    assert.equal(both.blocked, true);
   } finally {
     rmSync(f.root, { recursive: true, force: true });
   }
@@ -795,6 +811,219 @@ test('fixtures never use the real profile or state paths', () => {
     }
     // Every sync in this file passes explicit fixture profiles and stateDir.
     assert.equal(typeof syncChromeDownloads, 'function');
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('writeInventory failure throws without leaving a temp file and does not use production dirs', async () => {
+  const root = fixtureRoot();
+  try {
+    const { writeInventory, inventoryPath } = await import('./inventory.js');
+    const inv = updateInventory(
+      null,
+      [observeKeys('player', join(root, 'player', 'Default'), keys(['t1'], ['a1']))],
+      '2026-12-18T00:00:00.000Z',
+    );
+    assert.ok(inv);
+    // Make stateDir a file so mkdir/write fails deterministically.
+    const blocked = join(root, 'not-a-dir');
+    writeFileSync(blocked, 'x');
+    assert.throws(() => writeInventory(inv, blocked));
+    // A normal fixture path writes inside the temp root only.
+    writeInventory(inv, root);
+    assert.equal(readFileSync(inventoryPath(root), 'utf8').includes('"t1"'), true);
+    assert.deepEqual(
+      readdirSync(root).filter((n) => n.includes('.tmp-')),
+      [],
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('partial inventory loss is detected, flagged with missing IDs, and preserves prior evidence', async () => {
+  const root = fixtureRoot();
+  try {
+    const { persistObservations } = await import('./inventory.js');
+    const playerProfile = join(root, 'player', 'Default');
+    let inv = persistObservations(
+      [observeKeys('player', playerProfile, keys(['t1', 't2'], ['a1', 'a2']))],
+      null,
+      '2026-12-18T00:00:00.000Z',
+      root,
+    );
+    // One album disappears, but some downloads remain.
+    const observation = observeKeys('player', playerProfile, keys(['t1', 't2'], ['a1']));
+    const assessment = assessInventory([observation], inv, root, { playerProfile });
+    assert.equal(assessment.status, 'unexpected-loss');
+    assert.equal(assessment.suspicious, true);
+    assert.match(assessment.summary ?? '', /lost 1 previously verified item/);
+    assert.match(assessment.summary ?? '', /missing 0 tracks \/ 1 album/);
+    // Durable write keeps the missing ID as fallback evidence instead of erasing it.
+    inv = persistObservations([observation], inv, '2026-12-19T00:00:00.000Z', root);
+    const entry = readInventory(root)?.entries[`player:${playerProfile}`];
+    assert.deepEqual(entry?.tracks, ['t1', 't2']);
+    assert.deepEqual(entry?.albums, ['a1']);
+    assert.deepEqual(entry?.previous?.albums, ['a1', 'a2']);
+    assert.equal(entry?.previous?.verifiedAt, '2026-12-18T00:00:00.000Z');
+    // Re-downloading the missing album clears the fallback.
+    inv = persistObservations(
+      [observeKeys('player', playerProfile, keys(['t1', 't2'], ['a1', 'a2']))],
+      inv,
+      '2026-12-20T00:00:00.000Z',
+      root,
+    );
+    assert.equal(readInventory(root)?.entries[`player:${playerProfile}`]?.previous, undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('failed rollback on a previously absent target reports no nonexistent backup', async () => {
+  const root = fixtureRoot();
+  try {
+    const src = join(root, 'src');
+    const absent = join(root, 'absent');
+    writeStore(src, { a: 'new' });
+    let failRemove = false;
+    await assert.rejects(
+      replacePlayerStores({
+        pairs: [{ src, target: absent }],
+        nonce: 'neg',
+        fs: {
+          cloneDir: (from, to) => {
+            writeStore(to, { a: readFileSync(join(from, 'a'), 'utf8') });
+            return true;
+          },
+          rename: renameSync,
+          rm: (path) => {
+            if (failRemove) throw new Error('cannot remove incoming store');
+            rmSync(path, { recursive: true, force: true });
+          },
+          exists: existsSync,
+        },
+        verify: async () => {
+          failRemove = true;
+          throw new Error('validation failed');
+        },
+      }),
+      (e: Error) => {
+        assert.match(e.message, /validation failed/);
+        assert.doesNotMatch(e.message, /recoverable backups kept/);
+        assert.doesNotMatch(e.message, /pre-sync-neg/);
+        return true;
+      },
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('rollback stops the restarted player before restoring directories', async () => {
+  const root = fixtureRoot();
+  try {
+    const src = join(root, 'src');
+    const target = join(root, 'target');
+    writeStore(src, { a: 'new' });
+    writeStore(target, { a: 'old' });
+    const events: string[] = [];
+    await assert.rejects(
+      replacePlayerStores({
+        pairs: [{ src, target }],
+        nonce: 'order',
+        fs: {
+          cloneDir: (from, to) => {
+            writeStore(to, { a: readFileSync(join(from, 'a'), 'utf8') });
+            return true;
+          },
+          rename: (from, to) => {
+            events.push(`rename:${to}`);
+            renameSync(from, to);
+          },
+          rm: (path) => {
+            events.push(`rm:${path}`);
+            rmSync(path, { recursive: true, force: true });
+          },
+          exists: existsSync,
+        },
+        verify: async () => {
+          throw new Error('validation failed');
+        },
+        afterRollback: async () => {
+          events.push('stop-player');
+        },
+      }),
+      /validation failed/,
+    );
+    const stopAt = events.indexOf('stop-player');
+    const restoreAt = events.findLastIndex((e) => e.startsWith('rename:') && e.endsWith('target'));
+    assert.ok(stopAt >= 0);
+    assert.ok(restoreAt > stopAt, `stop must precede restore: ${events.join(', ')}`);
+    assert.deepEqual(readStore(target), { a: 'old' });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('missing downloads database reports read-error instead of an authoritative empty store', async () => {
+  const f = makeSyncFixture();
+  try {
+    const deps = {
+      ...baseDeps({
+        chrome: async () => {
+          throw new Error('no downloads database in profile');
+        },
+        player: async () => keys(['track-1']),
+      }),
+      chromeProfile: () => f.chromeProfile,
+      playerProfile: () => f.playerProfile,
+      stateDir: () => f.stateDir,
+    };
+    const inspected = await inspectDownloads({
+      chromeProfile: f.chromeProfile,
+      playerProfile: f.playerProfile,
+      stateDir: f.stateDir,
+      deps,
+    });
+    assert.equal(inspected.inventory.status, 'read-error');
+    assert.equal(inspected.observations[0].state, 'unavailable');
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('sync blocks partial loss when both sides changed and honors --force', async () => {
+  const f = makeSyncFixture();
+  try {
+    let chromeState = keys(['t1', 't2'], ['a1']);
+    let playerState = keys(['t1', 't2'], ['a1']);
+    const deps = {
+      ...baseDeps({
+        chrome: async () => chromeState,
+        player: async () => playerState,
+        target: async () => keys(['t1', 't2'], ['a1']),
+      }),
+      chromeProfile: () => f.chromeProfile,
+      playerProfile: () => f.playerProfile,
+      stateDir: () => f.stateDir,
+    };
+    await syncChromeDownloads({ stateDir: f.stateDir, deps });
+    // Player lost t2 but gained t3; Chrome lost nothing. With player-only t3,
+    // normal sync would push then pull; partial loss makes it block first.
+    playerState = keys(['t1', 't3'], ['a1']);
+    chromeState = keys(['t1', 't2'], ['a1']);
+    const blocked = await syncChromeDownloads({ stateDir: f.stateDir, deps, check: true });
+    assert.equal(blocked.blocked, true);
+    assert.equal(blocked.inventory?.status, 'unexpected-loss');
+    const forced = await syncChromeDownloads({
+      stateDir: f.stateDir,
+      deps,
+      check: false,
+      force: true,
+    });
+    assert.equal(forced.blocked, undefined);
+    assert.equal(forced.pulled, true);
   } finally {
     rmSync(f.root, { recursive: true, force: true });
   }

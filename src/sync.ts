@@ -224,7 +224,10 @@ function defaultDeps(): SyncDeps {
     readPlayer: readPlayerKeys,
     chromeRunning: chromeProfileInUse,
     stopPlayer: async () => {
-      if ((await headlessStatus()).running) await stopHeadless();
+      if ((await headlessStatus()).running) {
+        const stopped = await stopHeadless();
+        if (!stopped) throw new Error('the headless player did not stop before the store swap');
+      }
     },
     startPlayer: async () => {
       const status = await startHeadless();
@@ -359,7 +362,9 @@ async function readKeys(profile: string): Promise<DownloadKeys> {
     };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
-    if (/no downloads database/i.test(message)) return { tracks: [], albums: [] };
+    if (/no downloads database/i.test(message)) {
+      throw new Error(`downloads storage unavailable: ${message}`);
+    }
     throw e;
   }
 }
@@ -486,8 +491,8 @@ export async function inspectDownloads(
   const observations = [chrome, player];
   const existing = readInventory(dir);
   const at = new Date().toISOString();
-  const inventory = persistObservations(observations, existing, at, dir);
-  const assessment = assessInventory(observations, inventory, dir, { playerProfile });
+  const persisted = persistObservations(observations, existing, at, dir);
+  const assessment = assessInventory(observations, existing ?? persisted, dir, { playerProfile });
   const diff = diffKeys(keysOfObservation(chrome), keysOfObservation(player));
   return {
     diff,
@@ -729,7 +734,7 @@ export async function replacePlayerStores(opts: SwapOptions): Promise<{
           }
         }
       } catch {
-        unrestored.push(pair.previous);
+        if (pair.swappedOut && fs.exists(pair.previous)) unrestored.push(pair.previous);
       }
       try {
         if (!pair.swappedIn) fs.rm(pair.staged);
@@ -752,6 +757,19 @@ export async function replacePlayerStores(opts: SwapOptions): Promise<{
   try {
     await opts.verify();
   } catch (e) {
+    try {
+      await opts.afterRollback?.();
+    } catch (stopError) {
+      const kept = pairs
+        .filter((pair) => pair.swappedOut && fs.exists(pair.previous))
+        .map((pair) => pair.previous);
+      const base = e instanceof Error ? e.message : String(e);
+      const why = stopError instanceof Error ? stopError.message : String(stopError);
+      const detail = kept.length ? `; recoverable backups kept at: ${kept.join(', ')}` : '';
+      throw new Error(
+        `${base} (could not stop the restarted player for rollback: ${why}${detail})`,
+      );
+    }
     const unrestored: string[] = [];
     for (const pair of [...pairs].reverse()) {
       try {
@@ -764,13 +782,9 @@ export async function replacePlayerStores(opts: SwapOptions): Promise<{
           pair.swappedOut = false;
         }
       } catch {
-        unrestored.push(pair.previous);
+        // Only report a recoverable backup when this attempt actually created one.
+        if (pair.swappedOut && fs.exists(pair.previous)) unrestored.push(pair.previous);
       }
-    }
-    try {
-      await opts.afterRollback?.();
-    } catch {
-      /* the rollback already succeeded on disk; the player can be restarted */
     }
     if (unrestored.length) {
       const message = e instanceof Error ? e.message : String(e);
@@ -828,9 +842,7 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
     let failed = 0;
 
     const diagnosis = () =>
-      inspection.inventory.status !== 'ok' && inspection.inventory.status !== 'first-use-empty'
-        ? inventoryReport(inspection.inventory)
-        : undefined;
+      inspection.inventory.status !== 'ok' ? inventoryReport(inspection.inventory) : undefined;
 
     const finishWithoutPull = (fields: Partial<SyncResult> & { upToDate: boolean }) => {
       const report = diagnosis();
@@ -841,6 +853,9 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
         playerOnly: fields.playerOnly,
         chromeOnly: fields.chromeOnly,
         pending: fields.pending,
+        albums: fields.albums,
+        tracks: fields.tracks,
+        pulled: fields.pulled,
         pushedTracks: pushed?.tracks ?? 0,
         pushedAlbums: pushed?.albums ?? 0,
         failed,
@@ -862,7 +877,30 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
       } satisfies SyncResult;
     };
 
-    if (inspection.inventory.suspicious && !opts.force) {
+    const shouldBlock = (current: DownloadInspection): boolean => {
+      if (!current.inventory.suspicious || opts.force) return false;
+      const chromeObs = current.observations.find((o) => o.source === 'chrome-profile');
+      const playerObs = current.observations.find((o) => o.source === 'player');
+      const chromeOk = chromeObs?.state === 'ok';
+      const playerOk = playerObs?.state === 'ok';
+      // A pull needs a trustworthy non-empty Chrome source. If Chrome cannot
+      // be read, or both sides are empty/unreliable, never overwrite.
+      const chromeKeys = keysOfObservation(
+        chromeObs ?? { state: 'unavailable', source: 'chrome-profile', profile: '' },
+      );
+      if (!chromeOk || countKeys(chromeKeys) === 0) return true;
+      // A one-sided empty player with an intact Chrome store is the normal
+      // recoverable loss: let the normal pull restore it. A read-error on the
+      // player is not proof the store lacks data, so that still needs --force.
+      const playerWarning = current.inventory.warnings.find((w) => w.source === 'player');
+      if (playerWarning?.kind === 'unexpected-zero') return false;
+      if (!playerOk) return true;
+      // Any remaining suspicious non-empty or partial-loss state: never
+      // replace stores until the user inspects and explicitly forces.
+      return true;
+    };
+
+    if (shouldBlock(inspection)) {
       // Unexpected zero or an unavailable read: never propagate emptiness
       // destructively. Report the loss and what to check instead.
       const pending = countKeys(diff.playerOnly);
@@ -876,6 +914,21 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
         chromeRunning,
         forced: opts.force,
       });
+    }
+
+    if (inspection.inventory.suspicious && !shouldBlock(inspection) && !opts.force) {
+      // Reflect the one-sided loss the user is about to recover.
+      const chromeOnly = countKeys(diff.chromeOnly);
+      if (chromeOnly === 0) {
+        const pending = countKeys(diff.playerOnly);
+        return finishWithoutPull({
+          upToDate: false,
+          playerOnly: pending,
+          chromeOnly: 0,
+          pending,
+          chromeRunning,
+        });
+      }
     }
 
     const push = async (keys: DownloadKeys) => {
@@ -957,7 +1010,7 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
           chromeRunning,
         });
       }
-      if (inspection.inventory.suspicious && !opts.force) {
+      if (shouldBlock(inspection)) {
         const chromeOnly = countKeys(diff.chromeOnly);
         return finishWithoutPull({
           upToDate: false,
@@ -1077,9 +1130,17 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
       new Date().toISOString(),
       dir,
     );
+    const freshObservation = observeKeys('player', playerProfile, {
+      tracks: [...expectedTracks],
+      albums: [...expectedAlbums],
+    });
+    const freshObservations = inspection.observations.map((o) =>
+      o.source === 'player' ? freshObservation : o,
+    );
     inspection = {
       ...inspection,
-      inventory: assessInventory(inspection.observations, updatedInventory, dir, { playerProfile }),
+      observations: freshObservations,
+      inventory: assessInventory(freshObservations, updatedInventory, dir, { playerProfile }),
     };
     return finishWithoutPull({
       upToDate: false,

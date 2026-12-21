@@ -456,8 +456,10 @@ empty library cannot be distinguished from first use. On the reported macOS
 incident, the timing observations (media directory modified shortly after a
 page load, Chrome's databases recreated later, reauthentication, zero downloads
 in both profiles) cannot by themselves prove deletion cause: session loss,
-startup sync and the sync rollback defect are distinguishable only by the
-fixtures and by inspecting a preserved backup; no automatic recovery is run.
+startup sync and the sync rollback defect are not distinguishable from those
+observations alone. The fixtures reproduce the mechanisms, not the historical
+cause; only inspecting a preserved backup or the profile's own logs can settle
+that. No automatic recovery is run.
 
 Downloads belong to one profile, and Google does not sync them between
 profiles. `ytm sync` keeps the two stores in step without silently dropping a

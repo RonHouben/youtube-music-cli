@@ -25,6 +25,12 @@ export interface InventoryEntry {
   tracks: string[];
   albums: string[];
   verifiedAt: string;
+  /** Earlier verified IDs dropped by a later non-empty read, kept as evidence. */
+  previous?: {
+    tracks: string[];
+    albums: string[];
+    verifiedAt: string;
+  };
 }
 
 export interface DownloadInventory {
@@ -43,7 +49,7 @@ export interface InventoryObservation {
 }
 
 export interface InventoryWarning {
-  kind: 'unexpected-zero' | 'unavailable-read';
+  kind: 'unexpected-zero' | 'unexpected-loss' | 'unavailable-read';
   source: InventorySource;
   profile: string;
   message: string;
@@ -51,7 +57,12 @@ export interface InventoryWarning {
   error?: string;
 }
 
-export type InventoryStatus = 'ok' | 'first-use-empty' | 'unexpected-zero' | 'read-error';
+export type InventoryStatus =
+  | 'ok'
+  | 'first-use-empty'
+  | 'unexpected-zero'
+  | 'unexpected-loss'
+  | 'read-error';
 
 export interface InventoryAssessment {
   status: InventoryStatus;
@@ -89,21 +100,19 @@ function readFileInventory(dir: string): DownloadInventory | null {
 export { readFileInventory as readInventory };
 
 export function writeInventory(inventory: DownloadInventory, dir = stateDir()): void {
+  mkdirSync(dir, { recursive: true });
+  const target = inventoryPath(dir);
+  const temp = `${target}.tmp-${process.pid}-${Date.now()}`;
   try {
-    mkdirSync(dir, { recursive: true });
-    const target = inventoryPath(dir);
-    const temp = `${target}.tmp-${process.pid}-${Date.now()}`;
     writeFileSync(temp, JSON.stringify(inventory));
     renameSync(temp, target);
-  } catch {
+  } catch (e) {
     try {
-      const target = inventoryPath(dir);
-      for (const name of [`${target}.tmp-${process.pid}-${Date.now()}`]) {
-        rmSync(name, { force: true });
-      }
+      rmSync(temp, { force: true });
     } catch {
-      /* best effort */
+      /* best effort cleanup; the write error below is still reported */
     }
+    throw e;
   }
 }
 
@@ -162,6 +171,25 @@ export function updateInventory(
       updatedAt: verifiedAt,
       entries: {},
     };
+    const old = current.entries[key];
+    let previous = old?.previous;
+    if (old) {
+      const expectedTracks = new Set([...old.tracks, ...(old.previous?.tracks ?? [])]);
+      const expectedAlbums = new Set([...old.albums, ...(old.previous?.albums ?? [])]);
+      const dropped =
+        [...expectedTracks].some((id) => !tracks.includes(id)) ||
+        [...expectedAlbums].some((id) => !albums.includes(id));
+      if (dropped) {
+        previous = {
+          tracks: [...expectedTracks].sort(),
+          albums: [...expectedAlbums].sort(),
+          verifiedAt: old.previous?.verifiedAt ?? old.verifiedAt,
+        };
+      } else if (old.previous) {
+        // Everything previously recorded is present again; clear the old fallback.
+        previous = undefined;
+      }
+    }
     next = {
       version: INVENTORY_VERSION,
       updatedAt: verifiedAt,
@@ -173,6 +201,7 @@ export function updateInventory(
           tracks,
           albums,
           verifiedAt,
+          ...(previous ? { previous } : {}),
         },
       },
     };
@@ -200,7 +229,9 @@ export function inventoryBannerText(assessment: InventoryAssessment): string | n
   const prefix =
     assessment.status === 'unexpected-zero'
       ? 'Download inventory dropped to zero'
-      : 'Download inventory could not be read';
+      : assessment.status === 'unexpected-loss'
+        ? 'Download inventory lost previously verified items'
+        : 'Download inventory could not be read';
   return `${prefix} — run ytm sync --status (do not --force)`;
 }
 
@@ -292,6 +323,36 @@ export function assessInventory(
     const currentCount = tracks.length + albums.length;
     if (currentCount > 0) {
       anyOk = true;
+      if (prior) {
+        const expectedTracks = new Set([...prior.tracks, ...(prior.previous?.tracks ?? [])]);
+        const expectedAlbums = new Set([...prior.albums, ...(prior.previous?.albums ?? [])]);
+        const currentTrackSet = new Set(tracks);
+        const currentAlbumSet = new Set(albums);
+        const missingTracks = [...expectedTracks].filter((id) => !currentTrackSet.has(id));
+        const missingAlbums = [...expectedAlbums].filter((id) => !currentAlbumSet.has(id));
+        const missingCount = missingTracks.length + missingAlbums.length;
+        if (missingCount > 0) {
+          warnings.push({
+            kind: 'unexpected-loss',
+            source: observation.source,
+            profile: observation.profile,
+            message: `${observation.source} downloads lost ${missingCount} previously verified item${
+              missingCount === 1 ? '' : 's'
+            } (missing ${missingTracks.length} track${
+              missingTracks.length === 1 ? '' : 's'
+            } / ${missingAlbums.length} album${
+              missingAlbums.length === 1 ? '' : 's'
+            }; previously ${expectedTracks.size} tracks / ${expectedAlbums.size} albums, verified ${
+              prior.verifiedAt
+            }): ${observation.profile}`,
+            prior: {
+              tracks: expectedTracks.size,
+              albums: expectedAlbums.size,
+              verifiedAt: prior.verifiedAt,
+            },
+          });
+        }
+      }
       continue;
     }
 
@@ -318,6 +379,7 @@ export function assessInventory(
   }
 
   const unexpected = warnings.filter((w) => w.kind === 'unexpected-zero');
+  const partial = warnings.filter((w) => w.kind === 'unexpected-loss');
   const unavailable = warnings.filter((w) => w.kind === 'unavailable-read');
   const bothProfilesEmpty =
     emptySources.includes('player') &&
@@ -335,6 +397,11 @@ export function assessInventory(
         ? ' Both the player and Chrome profiles now read zero; agreement between empty profiles is not evidence that the reset was intentional.'
         : ''
     }`;
+  } else if (partial.length) {
+    status = 'unexpected-loss';
+    summary = `WARNING: download inventory lost previously verified items: ${partial
+      .map((w) => w.message)
+      .join('; ')}. Remaining downloads do not match the last-known verified inventory.`;
   } else if (unavailable.length) {
     status = 'read-error';
     summary = `WARNING: download inventory could not be read: ${unavailable
@@ -352,7 +419,8 @@ export function assessInventory(
 
   return {
     status,
-    suspicious: status === 'unexpected-zero' || status === 'read-error',
+    suspicious:
+      status === 'unexpected-zero' || status === 'unexpected-loss' || status === 'read-error',
     warnings,
     bothProfilesEmpty,
     summary,

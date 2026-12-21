@@ -1053,11 +1053,13 @@ export class Tui {
           (failedCount ? ` · ${failedCount} failed` : ''),
         'ok',
       );
-    } else if (this.inventoryWarning) {
+    } else if (state?.inventory?.suspicious) {
       this.setStatus(
         'WARNING: download inventory may be lost — run ytm sync --status for recovery steps',
         'alert',
       );
+    } else if (this.inventoryWarning) {
+      this.setStatus(this.inventoryWarning, 'info');
     } else if (state?.upToDate) {
       this.setStatus('downloads are up to date', 'ok');
     } else if (state?.tracks != null) {
