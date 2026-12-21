@@ -14,17 +14,17 @@
  * resolved from the public API and cached (see names.ts); a Chrome profile can
  * always be read through a temporary headless browser.
  */
-import { spawn } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, unlinkSync } from "node:fs";
-import { createServer } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { CHROME, Cdp, HEADLESS_PROFILE, headlessStatus } from "./cdp.js";
-import { priorInventoryWarning } from "./inventory.js";
-import { chromeArgs } from "./platform.js";
-import { chromeProfileDir } from "./chrome-cookies.js";
-import { resolveNames } from "./names.js";
-import type { Client } from "./client.js";
+import { spawn } from 'node:child_process';
+import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, unlinkSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CHROME, Cdp, HEADLESS_PROFILE, headlessStatus } from './cdp.js';
+import { priorInventoryWarning } from './inventory.js';
+import { chromeArgs } from './platform.js';
+import { chromeProfileDir } from './chrome-cookies.js';
+import { resolveNames } from './names.js';
+import type { Client } from './client.js';
 
 export interface NamedItem {
   id: string | null;
@@ -32,7 +32,7 @@ export interface NamedItem {
   artist?: string;
 }
 
-export type OfflineSource = "player" | "chrome-profile";
+export type OfflineSource = 'player' | 'chrome-profile';
 
 export interface OfflineReport {
   albums: NamedItem[];
@@ -50,13 +50,13 @@ export interface OfflineOptions {
   albums?: boolean;
   tracks?: boolean;
   /** auto (default) prefers the player, then the Chrome profile. */
-  source?: "auto" | OfflineSource;
+  source?: 'auto' | OfflineSource;
   /** Chrome profile directory to read (default: your Chrome profile). */
   profile?: string;
 }
 
 interface Scan {
-  state: "done" | "error" | "running";
+  state: 'done' | 'error' | 'running';
   error?: string;
   databases?: string[];
   mediaKeys?: string[];
@@ -117,23 +117,23 @@ const SCAN_START = `(()=>{
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const debug = process.env.YTM_DEBUG
-  ? (...args: unknown[]) => console.error("[offline]", ...args)
+  ? (...args: unknown[]) => console.error('[offline]', ...args)
   : () => undefined;
 
 /** Playlist/album IDs are embedded in the entity key's protobuf bytes. */
 export function decodePlaylistKey(key: string): string | null {
   let k = key;
   try {
-    if (k.includes("%")) k = decodeURIComponent(k);
+    if (k.includes('%')) k = decodeURIComponent(k);
   } catch {
     /* leave it */
   }
-  k = k.replace(/-/g, "+").replace(/_/g, "/");
+  k = k.replace(/-/g, '+').replace(/_/g, '/');
   const pad = k.length % 4;
-  if (pad) k += "=".repeat(4 - pad);
+  if (pad) k += '='.repeat(4 - pad);
   let bin: string;
   try {
-    bin = Buffer.from(k, "base64").toString("latin1");
+    bin = Buffer.from(k, 'base64').toString('latin1');
   } catch {
     return null;
   }
@@ -165,29 +165,29 @@ async function scan(tab: JsTab): Promise<Scan> {
   await tab.js(SCAN_START);
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
-    const s = await tab.js<Scan>("window.__ytmDownloadsScan");
-    if (s?.state === "done") return s;
-    if (s?.state === "error") throw new Error(`could not read offline storage: ${s.error}`);
+    const s = await tab.js<Scan>('window.__ytmDownloadsScan');
+    if (s?.state === 'done') return s;
+    if (s?.state === 'error') throw new Error(`could not read offline storage: ${s.error}`);
     await sleep(200);
   }
-  throw new Error("timed out reading offline storage");
+  throw new Error('timed out reading offline storage');
 }
 
 // ------------------------------------------------------------ Chrome profile
 
-const LEVELDB = "https_music.youtube.com_0.indexeddb.leveldb";
+const LEVELDB = 'https_music.youtube.com_0.indexeddb.leveldb';
 
 function originDbPath(profile: string): string {
-  return join(profile, "IndexedDB", LEVELDB);
+  return join(profile, 'IndexedDB', LEVELDB);
 }
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const srv = createServer();
-    srv.once("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
       const address = srv.address();
-      const port = typeof address === "object" && address ? address.port : 0;
+      const port = typeof address === 'object' && address ? address.port : 0;
       srv.close(() => resolve(port));
     });
   });
@@ -205,7 +205,7 @@ async function versionOf(port: number): Promise<any | null> {
 async function pageTarget(port: number): Promise<any | null> {
   try {
     const list = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()) as any[];
-    return list.find((t) => t.type === "page" && t.webSocketDebuggerUrl) ?? null;
+    return list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl) ?? null;
   } catch {
     return null;
   }
@@ -222,16 +222,16 @@ export async function readChromeOffline(profile = chromeProfileDir()): Promise<S
     throw new Error(`no downloads database in ${profile}`);
   }
 
-  const tmp = mkdtempSync(join(tmpdir(), "ytm-offline-"));
-  const target = join(tmp, "Default", "IndexedDB", LEVELDB);
+  const tmp = mkdtempSync(join(tmpdir(), 'ytm-offline-'));
+  const target = join(tmp, 'Default', 'IndexedDB', LEVELDB);
   const port = await freePort();
   let child: ReturnType<typeof spawn> | null = null;
   let browser: Cdp | null = null;
 
   try {
     cpSync(dbPath, target, { recursive: true });
-    debug("profile", profile, "copied", readdirSync(target).length, "files");
-    for (const lock of ["LOCK", "lockfile"]) {
+    debug('profile', profile, 'copied', readdirSync(target).length, 'files');
+    for (const lock of ['LOCK', 'lockfile']) {
       try {
         unlinkSync(join(target, lock));
       } catch {
@@ -243,22 +243,22 @@ export async function readChromeOffline(profile = chromeProfileDir()): Promise<S
       CHROME,
       [
         ...chromeArgs(),
-        "--headless=new",
+        '--headless=new',
         `--remote-debugging-port=${port}`,
         `--user-data-dir=${tmp}`,
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-blink-features=AutomationControlled",
-        "about:blank",
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-blink-features=AutomationControlled',
+        'about:blank',
       ],
-      { detached: true, stdio: "ignore" },
+      { detached: true, stdio: 'ignore' },
     );
     child.unref();
 
     const deadline = Date.now() + 15000;
     let version: any = null;
     while (Date.now() < deadline && !(version = await versionOf(port))) await sleep(200);
-    if (!version) throw new Error("headless Chrome did not start for the profile read");
+    if (!version) throw new Error('headless Chrome did not start for the profile read');
     browser = await Cdp.connect(version.webSocketDebuggerUrl);
 
     // Chrome initialises the profile asynchronously; a short grace period is
@@ -267,51 +267,51 @@ export async function readChromeOffline(profile = chromeProfileDir()): Promise<S
 
     let page: any = null;
     while (Date.now() < deadline && !(page = await pageTarget(port))) await sleep(200);
-    if (!page) throw new Error("headless Chrome opened no page");
+    if (!page) throw new Error('headless Chrome opened no page');
 
     const cdp = await Cdp.connect(page.webSocketDebuggerUrl);
-    await cdp.send("Page.enable");
-    await cdp.send("Network.enable");
-    await cdp.send("Network.setCookie", {
-      name: "SOCS",
-      value: "CAI",
-      domain: ".youtube.com",
-      path: "/",
+    await cdp.send('Page.enable');
+    await cdp.send('Network.enable');
+    await cdp.send('Network.setCookie', {
+      name: 'SOCS',
+      value: 'CAI',
+      domain: '.youtube.com',
+      path: '/',
       secure: true,
       httpOnly: true,
     });
-    await cdp.send("Page.navigate", { url: "https://music.youtube.com/robots.txt" });
+    await cdp.send('Page.navigate', { url: 'https://music.youtube.com/robots.txt' });
     for (let i = 0; i < 60; i++) {
-      const href = (await cdp.evaluate<string>("location.href").catch(() => "")) ?? "";
-      const ready = await cdp.evaluate<string>("document.readyState").catch(() => null);
-      if (href.includes("music.youtube.com") && ready === "complete") break;
+      const href = (await cdp.evaluate<string>('location.href').catch(() => '')) ?? '';
+      const ready = await cdp.evaluate<string>('document.readyState').catch(() => null);
+      if (href.includes('music.youtube.com') && ready === 'complete') break;
       await sleep(100);
     }
-    debug("page", await cdp.evaluate<string>("location.href").catch(() => null));
+    debug('page', await cdp.evaluate<string>('location.href').catch(() => null));
     await sleep(300);
 
     const tab: JsTab = { js: (expr) => cdp.evaluate<any>(expr).then((v) => v ?? null) };
     const result = await scan(tab);
     debug(
-      "scan",
+      'scan',
       result.state,
-      "dbs",
+      'dbs',
       result.databases,
-      "media",
+      'media',
       result.mediaKeys?.length,
-      "entity",
+      'entity',
       result.entityKeys?.length,
     );
     return result;
   } finally {
-    await browser?.send("Browser.close", {}, 4000).catch(() => undefined);
+    await browser?.send('Browser.close', {}, 4000).catch(() => undefined);
     try {
       child?.kill();
     } catch {
       /* gone */
     }
     await sleep(200);
-    debug("tmp", tmp);
+    debug('tmp', tmp);
     if (!process.env.YTM_KEEP_TMP) rmSync(tmp, { recursive: true, force: true });
   }
 }
@@ -336,27 +336,27 @@ export async function listOffline(
 ): Promise<OfflineReport> {
   const wantAlbums = opts.albums !== false;
   const wantTracks = opts.tracks !== false;
-  const mode = opts.source ?? "auto";
+  const mode = opts.source ?? 'auto';
 
   let found: Scan | null = null;
-  let source: OfflineSource = "player";
+  let source: OfflineSource = 'player';
   let playerError: unknown = null;
 
-  if (mode !== "chrome-profile") {
+  if (mode !== 'chrome-profile') {
     const usable = await headlessStatus()
       .then((s) => Boolean(s.running && s.signedIn))
       .catch(() => false);
     if (usable) {
       try {
         found = await scan(client.tab);
-        if (mode === "player" || !isEmpty(found)) source = "player";
+        if (mode === 'player' || !isEmpty(found)) source = 'player';
       } catch (e) {
         playerError = e;
-        if (mode === "player") throw e;
+        if (mode === 'player') throw e;
       }
     }
   }
-  if (mode === "player" && !found) {
+  if (mode === 'player' && !found) {
     // Forcing the player must never silently read someone else's store: the
     // offline gate needs the player that actually holds the files.
     if (playerError) throw playerError;
@@ -364,17 +364,17 @@ export async function listOffline(
       'the player is not usable (not running or not signed in); start it with "ytm browser start"',
     );
   }
-  if (mode !== "player" && (!found || isEmpty(found))) {
+  if (mode !== 'player' && (!found || isEmpty(found))) {
     try {
       found = await readChromeOffline(opts.profile);
-      source = "chrome-profile";
+      source = 'chrome-profile';
     } catch (e) {
       if (playerError) throw playerError;
       throw e;
     }
   }
 
-  if (!found) throw new Error("no offline storage to read");
+  if (!found) throw new Error('no offline storage to read');
 
   let { albums, tracks } = build(found);
   if (!wantAlbums) albums = [];
@@ -432,7 +432,7 @@ export function reportJson(report: OfflineReport): Record<string, unknown> {
 export function normTitle(title: string): string {
   return title
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
 }
 
@@ -472,15 +472,15 @@ async function elsewhere(): Promise<string> {
     const found = await readChromeOffline();
     const tracks = parseMediaKeys(found.mediaKeys ?? []).length;
     const albums = parseEntityKeys(found.entityKeys ?? []).length;
-    if (!tracks && !albums) return "";
-    const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+    if (!tracks && !albums) return '';
+    const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
     const how = 'run "ytm sync" to bring those downloads into the player';
-    return ` Your Chrome profile holds ${plural(tracks, "downloaded track")} and ${plural(
+    return ` Your Chrome profile holds ${plural(tracks, 'downloaded track')} and ${plural(
       albums,
-      "album",
+      'album',
     )}; ${how}.`;
   } catch {
-    return "";
+    return '';
   }
 }
 
@@ -503,26 +503,26 @@ export async function loadOfflineLibrary(
       names: opts.names === true,
       albums: true,
       tracks: true,
-      source: "player",
+      source: 'player',
     });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     const hint = await elsewhere();
-    const warning = priorInventoryWarning("player", join(HEADLESS_PROFILE, "Default"));
-    throw new Error(`${msg.replace(/\.$/, "")}.${hint}${warning ? ` ${warning}` : ""}`);
+    const warning = priorInventoryWarning('player', join(HEADLESS_PROFILE, 'Default'));
+    throw new Error(`${msg.replace(/\.$/, '')}.${hint}${warning ? ` ${warning}` : ''}`);
   }
   if (!report.counts.albums && !report.counts.tracks) {
     const hint = await elsewhere();
-    const warning = priorInventoryWarning("player", join(HEADLESS_PROFILE, "Default"));
+    const warning = priorInventoryWarning('player', join(HEADLESS_PROFILE, 'Default'));
     throw new Error(
-      `no downloads in the player being driven.${warning ? ` ${warning}` : ""}${
-        hint || " Download something first."
+      `no downloads in the player being driven.${warning ? ` ${warning}` : ''}${
+        hint || ' Download something first.'
       }`,
     );
   }
   const index = buildIndex(report);
   if (!index.tracks.size && !index.albums.size) {
-    throw new Error("could not read any downloaded ids from the player storage");
+    throw new Error('could not read any downloaded ids from the player storage');
   }
   return { report, index };
 }

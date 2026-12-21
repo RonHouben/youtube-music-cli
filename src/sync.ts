@@ -10,7 +10,7 @@
  *     them through the official app with Chrome quit,
  *   - and refuse to replace a player store that holds downloads Chrome lacks.
  */
-import { spawnSync } from "node:child_process";
+import { spawnSync } from 'node:child_process';
 import {
   cpSync,
   existsSync,
@@ -19,9 +19,9 @@ import {
   renameSync,
   rmSync,
   writeFileSync,
-} from "node:fs";
-import { basename, dirname, join } from "node:path";
-import { stateDir } from "./platform.js";
+} from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { stateDir } from './platform.js';
 import {
   assessInventory,
   observeKeys,
@@ -32,7 +32,7 @@ import {
   type InventoryObservation,
   type InventorySource,
   type InventoryStatus,
-} from "./inventory.js";
+} from './inventory.js';
 import {
   HEADLESS_PROFILE,
   chromeDirInUse,
@@ -40,14 +40,14 @@ import {
   openProfileSession,
   startHeadless,
   stopHeadless,
-} from "./cdp.js";
-import { chromeProfileDir, chromeUserDataDir } from "./chrome-cookies.js";
-import { Client } from "./client.js";
-import { songById } from "./api.js";
-import { downloadSongExact, downloadTarget } from "./download.js";
-import { listOffline, parseEntityKeys, parseMediaKeys, readChromeOffline } from "./offline.js";
+} from './cdp.js';
+import { chromeProfileDir, chromeUserDataDir } from './chrome-cookies.js';
+import { Client } from './client.js';
+import { songById } from './api.js';
+import { downloadSongExact, downloadTarget } from './download.js';
+import { listOffline, parseEntityKeys, parseMediaKeys, readChromeOffline } from './offline.js';
 
-const ORIGIN = "https_music.youtube.com_0.indexeddb";
+const ORIGIN = 'https_music.youtube.com_0.indexeddb';
 const LOCK_VERSION = 1;
 
 interface OriginDirs {
@@ -56,7 +56,7 @@ interface OriginDirs {
 }
 
 function originDirs(profileDir: string): OriginDirs {
-  const base = join(profileDir, "IndexedDB");
+  const base = join(profileDir, 'IndexedDB');
   return {
     leveldb: join(base, `${ORIGIN}.leveldb`),
     blob: join(base, `${ORIGIN}.blob`),
@@ -68,17 +68,17 @@ function baseDir(): string {
 }
 
 export function syncLockPath(): string {
-  return join(baseDir(), "sync.lock");
+  return join(baseDir(), 'sync.lock');
 }
 
 export function syncStatePath(): string {
-  return join(baseDir(), "sync-state.json");
+  return join(baseDir(), 'sync-state.json');
 }
 
 export interface SyncLock {
   version: number;
   pid: number;
-  phase: "checking" | "syncing";
+  phase: 'checking' | 'syncing';
   at: string;
 }
 
@@ -107,7 +107,7 @@ export interface SyncState {
     suspicious: boolean;
     bothProfilesEmpty: boolean;
     summary: string | null;
-    warnings: InventoryAssessment["warnings"];
+    warnings: InventoryAssessment['warnings'];
     guidance: string[];
     inventoryPath: string;
   };
@@ -118,7 +118,7 @@ export interface SyncState {
 
 export function readSyncLock(): SyncLock | null {
   try {
-    const lock = JSON.parse(readFileSync(syncLockPath(), "utf8")) as SyncLock;
+    const lock = JSON.parse(readFileSync(syncLockPath(), 'utf8')) as SyncLock;
     return lock?.version === LOCK_VERSION ? lock : null;
   } catch {
     return null;
@@ -127,7 +127,7 @@ export function readSyncLock(): SyncLock | null {
 
 export function readSyncState(): SyncState | null {
   try {
-    const state = JSON.parse(readFileSync(syncStatePath(), "utf8")) as SyncState;
+    const state = JSON.parse(readFileSync(syncStatePath(), 'utf8')) as SyncState;
     return state?.version === LOCK_VERSION ? state : null;
   } catch {
     return null;
@@ -137,16 +137,16 @@ export function readSyncState(): SyncState | null {
 function writeSyncState(state: SyncState, dir = baseDir()): void {
   try {
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "sync-state.json"), JSON.stringify(state));
+    writeFileSync(join(dir, 'sync-state.json'), JSON.stringify(state));
   } catch {
     /* a missing status file must not break the sync */
   }
 }
 
-function writeLock(phase: SyncLock["phase"], dir: string): void {
+function writeLock(phase: SyncLock['phase'], dir: string): void {
   mkdirSync(dir, { recursive: true });
   writeFileSync(
-    join(dir, "sync.lock"),
+    join(dir, 'sync.lock'),
     JSON.stringify({
       version: LOCK_VERSION,
       pid: process.pid,
@@ -160,10 +160,10 @@ function writeLock(phase: SyncLock["phase"], dir: string): void {
  * Refuse to run two syncs at once. A lock left by a dead process is removed.
  */
 function beginSyncLock(dir: string): void {
-  const lockPath = join(dir, "sync.lock");
+  const lockPath = join(dir, 'sync.lock');
   let existing: SyncLock | null = null;
   try {
-    const lock = JSON.parse(readFileSync(lockPath, "utf8")) as SyncLock;
+    const lock = JSON.parse(readFileSync(lockPath, 'utf8')) as SyncLock;
     if (lock?.version === LOCK_VERSION) existing = lock;
   } catch {
     /* no lock */
@@ -179,10 +179,10 @@ function beginSyncLock(dir: string): void {
     if (alive) throw new Error(`a download sync is already running (pid ${existing.pid})`);
     rmSync(lockPath, { force: true });
   }
-  writeLock("checking", dir);
+  writeLock('checking', dir);
 }
 
-function setSyncPhase(phase: SyncLock["phase"], dir: string): void {
+function setSyncPhase(phase: SyncLock['phase'], dir: string): void {
   try {
     writeLock(phase, dir);
   } catch {
@@ -192,7 +192,7 @@ function setSyncPhase(phase: SyncLock["phase"], dir: string): void {
 
 function endSyncLock(dir: string): void {
   try {
-    rmSync(join(dir, "sync.lock"), { force: true });
+    rmSync(join(dir, 'sync.lock'), { force: true });
   } catch {
     /* already gone */
   }
@@ -232,7 +232,7 @@ function defaultDeps(): SyncDeps {
     },
     readTarget: null,
     chromeProfile: chromeProfileDir,
-    playerProfile: () => join(HEADLESS_PROFILE, "Default"),
+    playerProfile: () => join(HEADLESS_PROFILE, 'Default'),
     stateDir: baseDir,
     fs: {
       cloneDir,
@@ -256,8 +256,8 @@ function resolveDeps(overrides: Partial<SyncDeps> | undefined): SyncDeps {
 /** Clone a directory where the filesystem supports it, else copy normally. */
 function cloneDir(src: string, dest: string): boolean {
   rmSync(dest, { recursive: true, force: true });
-  if (process.platform === "darwin") {
-    const res = spawnSync("cp", ["-cR", src, dest], { encoding: "utf8" });
+  if (process.platform === 'darwin') {
+    const res = spawnSync('cp', ['-cR', src, dest], { encoding: 'utf8' });
     if (res.status === 0) return true;
     rmSync(dest, { recursive: true, force: true });
   }
@@ -306,7 +306,7 @@ export function diffKeys(chrome: DownloadKeys, player: DownloadKeys): DownloadDi
   };
 }
 
-export type SyncPlan = "up-to-date" | "pull" | "push-then-pull" | "pending";
+export type SyncPlan = 'up-to-date' | 'pull' | 'push-then-pull' | 'pending';
 
 /**
  * Decide what a normal sync should do. A pull replaces the player store, so it
@@ -324,27 +324,27 @@ export function planSync(
 ): SyncPlan {
   const chromeOnly = countKeys(diff.chromeOnly);
   const playerOnly = countKeys(diff.playerOnly);
-  if (opts.force) return chromeOnly ? "pull" : "up-to-date";
-  if (!chromeOnly && !playerOnly) return "up-to-date";
-  if (opts.pullOnly) return playerOnly ? "pending" : "pull";
+  if (opts.force) return chromeOnly ? 'pull' : 'up-to-date';
+  if (!chromeOnly && !playerOnly) return 'up-to-date';
+  if (opts.pullOnly) return playerOnly ? 'pending' : 'pull';
   if (playerOnly) {
-    if (opts.allowPush === false || opts.chromeRunning) return "pending";
-    return "push-then-pull";
+    if (opts.allowPush === false || opts.chromeRunning) return 'pending';
+    return 'push-then-pull';
   }
-  return "pull";
+  return 'pull';
 }
 
 /** Narrow a player-only set to one `targetKey` from the TUI's download action. */
 export function filterDownloadKeys(keys: DownloadKeys, only?: string): DownloadKeys {
   if (!only) return keys;
-  const at = only.indexOf(":");
-  const kind = at < 0 ? "" : only.slice(0, at);
+  const at = only.indexOf(':');
+  const kind = at < 0 ? '' : only.slice(0, at);
   const id = at < 0 ? only : only.slice(at + 1);
   if (!id) return keys;
-  if (kind === "song" || kind === "track") {
+  if (kind === 'song' || kind === 'track') {
     return { tracks: keys.tracks.filter((item) => item === id), albums: [] };
   }
-  if (kind === "album" || kind === "playlist") {
+  if (kind === 'album' || kind === 'playlist') {
     return { tracks: [], albums: keys.albums.filter((item) => item === id) };
   }
   return keys;
@@ -383,7 +383,7 @@ async function readPlayerKeys(playerProfile: string): Promise<DownloadKeys> {
     const client = new Client();
     try {
       const report = await listOffline(client, {
-        source: "player",
+        source: 'player',
         names: false,
         albums: true,
         tracks: true,
@@ -419,18 +419,18 @@ async function readObservations(
     }
   };
   const [chrome, player] = await Promise.all([
-    observe("chrome-profile", chromeProfile, () => deps.readChrome(chromeProfile)),
-    observe("player", playerProfile, () => deps.readPlayer(playerProfile)),
+    observe('chrome-profile', chromeProfile, () => deps.readChrome(chromeProfile)),
+    observe('player', playerProfile, () => deps.readPlayer(playerProfile)),
   ]);
   return { chrome, player };
 }
 
 function keysOfObservation(observation: InventoryObservation): DownloadKeys {
-  if (observation.state === "unavailable") return { tracks: [], albums: [] };
+  if (observation.state === 'unavailable') return { tracks: [], albums: [] };
   return { tracks: observation.tracks ?? [], albums: observation.albums ?? [] };
 }
 
-function inventoryReport(assessment: InventoryAssessment): NonNullable<SyncResult["inventory"]> {
+function inventoryReport(assessment: InventoryAssessment): NonNullable<SyncResult['inventory']> {
   return {
     status: assessment.status,
     suspicious: assessment.suspicious,
@@ -457,7 +457,7 @@ export async function diffDownloads(
   } = {},
 ): Promise<DownloadDiff> {
   const chromeProfile = opts.chromeProfile ?? chromeProfileDir();
-  const playerProfile = opts.playerProfile ?? join(HEADLESS_PROFILE, "Default");
+  const playerProfile = opts.playerProfile ?? join(HEADLESS_PROFILE, 'Default');
   const deps = resolveDeps(opts.deps);
   const [chrome, player] = await Promise.all([
     readKeys(chromeProfile),
@@ -525,8 +525,8 @@ export async function pushDownloadsToChrome(
   } = {},
 ): Promise<PushResult> {
   const tasks = [
-    ...[...new Set(keys.tracks)].map((id) => ({ kind: "track" as const, id })),
-    ...[...new Set(keys.albums)].map((id) => ({ kind: "album" as const, id })),
+    ...[...new Set(keys.tracks)].map((id) => ({ kind: 'track' as const, id })),
+    ...[...new Set(keys.albums)].map((id) => ({ kind: 'album' as const, id })),
   ];
   const limit = opts.limit && opts.limit > 0 ? opts.limit : tasks.length;
   const batch = tasks.slice(0, Math.max(0, limit));
@@ -535,7 +535,7 @@ export async function pushDownloadsToChrome(
 
   const profile = opts.profile ?? chromeProfileDir();
   const userData = chromeUserDataDir(profile);
-  if (!existsSync(join(userData, "Local State"))) {
+  if (!existsSync(join(userData, 'Local State'))) {
     throw new Error(
       `no Chrome profile at ${userData} (set YTM_CHROME_PROFILE if Chrome uses another one)`,
     );
@@ -549,7 +549,7 @@ export async function pushDownloadsToChrome(
   });
   try {
     if (!session.signedIn) {
-      throw new Error("the Chrome profile is not signed in to YouTube Music");
+      throw new Error('the Chrome profile is not signed in to YouTube Music');
     }
     const client = new Client(session.tab);
     for (let i = 0; i < batch.length; i++) {
@@ -561,13 +561,13 @@ export async function pushDownloadsToChrome(
         // Songs must be downloaded by exact video id: the app's search can
         // return a different release. Albums/playlists are identified by id.
         const song =
-          task.kind === "track" ? await songById(task.id).catch(() => undefined) : undefined;
+          task.kind === 'track' ? await songById(task.id).catch(() => undefined) : undefined;
         const res =
-          task.kind === "track"
+          task.kind === 'track'
             ? await downloadSongExact(
                 client,
                 {
-                  kind: "song",
+                  kind: 'song',
                   videoId: task.id,
                   title: song?.title,
                   artist: song?.artist,
@@ -576,11 +576,11 @@ export async function pushDownloadsToChrome(
               )
             : await downloadTarget(
                 client,
-                { kind: "album", playlistId: task.id },
+                { kind: 'album', playlistId: task.id },
                 { onProgress: progress },
               );
         if (res.ok) {
-          if (task.kind === "track") result.tracks++;
+          if (task.kind === 'track') result.tracks++;
           else result.albums++;
         } else {
           result.failed++;
@@ -619,7 +619,7 @@ export interface SyncResult {
   chromeRunning?: boolean;
   forced?: boolean;
   /** Non-destructive diagnosis when the inventory dropped or could not be read. */
-  inventory?: NonNullable<SyncState["inventory"]>;
+  inventory?: NonNullable<SyncState['inventory']>;
   /** True when sync refused to act because of suspicious (possibly lost) data. */
   blocked?: boolean;
   /** Backup folders that could not be cleaned after a verified sync. */
@@ -660,7 +660,7 @@ interface SwapPair {
 export interface SwapOptions {
   pairs: Array<{ src: string; target: string }>;
   nonce: string;
-  fs: Pick<SyncDeps["fs"], "cloneDir" | "rename" | "rm" | "exists">;
+  fs: Pick<SyncDeps['fs'], 'cloneDir' | 'rename' | 'rm' | 'exists'>;
   /** Validate after the new store is in place and the player restarted. */
   verify: () => Promise<void>;
   /** Best-effort stop of the restarted player after a rollback (ignore errors). */
@@ -741,7 +741,7 @@ export async function replacePlayerStores(opts: SwapOptions): Promise<{
       const message = e instanceof Error ? e.message : String(e);
       const backups = [...new Set(unrestored)];
       const error = new Error(
-        `${message} (rollback incomplete; recoverable backups kept at: ${backups.join(", ")})`,
+        `${message} (rollback incomplete; recoverable backups kept at: ${backups.join(', ')})`,
       ) as Error & { backups?: string[] };
       error.backups = backups;
       throw error;
@@ -777,7 +777,7 @@ export async function replacePlayerStores(opts: SwapOptions): Promise<{
       const backups = [...new Set(unrestored)];
       const error = new Error(
         `${message} (validation failed and rollback incomplete; recoverable backups kept at: ${backups.join(
-          ", ",
+          ', ',
         )})`,
       ) as Error & { backups?: string[] };
       error.backups = backups;
@@ -828,7 +828,7 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
     let failed = 0;
 
     const diagnosis = () =>
-      inspection.inventory.status !== "ok" && inspection.inventory.status !== "first-use-empty"
+      inspection.inventory.status !== 'ok' && inspection.inventory.status !== 'first-use-empty'
         ? inventoryReport(inspection.inventory)
         : undefined;
 
@@ -879,7 +879,7 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
     }
 
     const push = async (keys: DownloadKeys) => {
-      setSyncPhase("syncing", stateRoot);
+      setSyncPhase('syncing', stateRoot);
       const res = await pushDownloadsToChrome(keys, {
         profile: chromeProfile,
         limit: opts.limit,
@@ -922,11 +922,11 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
       allowPush: !opts.check,
     });
 
-    if (plan === "up-to-date" || plan === "pending") {
+    if (plan === 'up-to-date' || plan === 'pending') {
       const pending = countKeys(diff.playerOnly);
       const chromeOnly = countKeys(diff.chromeOnly);
       return finishWithoutPull({
-        upToDate: plan === "up-to-date" && pending === 0,
+        upToDate: plan === 'up-to-date' && pending === 0,
         playerOnly: pending,
         chromeOnly,
         pending,
@@ -935,7 +935,7 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
       });
     }
 
-    if (plan === "push-then-pull") {
+    if (plan === 'push-then-pull') {
       const playerBeforePush = diff.player;
       await push(diff.playerOnly);
       inspection = await inspectDownloads({
@@ -990,18 +990,18 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
     // Capture the exact expected IDs before any mutation; counts or titles
     // are not proof the target holds what we meant to write.
     const chromeObservation =
-      inspection.observations.find((o) => o.source === "chrome-profile") ??
+      inspection.observations.find((o) => o.source === 'chrome-profile') ??
       inspection.observations[0];
     const expected = keysOfObservation(chromeObservation);
     const expectedTracks = new Set(expected.tracks);
     const expectedAlbums = new Set(expected.albums);
     if (!expectedTracks.size && !expectedAlbums.size) {
       throw new Error(
-        "Chrome reports no download IDs to import; refusing to replace the player store",
+        'Chrome reports no download IDs to import; refusing to replace the player store',
       );
     }
 
-    setSyncPhase("syncing", stateRoot);
+    setSyncPhase('syncing', stateRoot);
     const player = originDirs(playerProfile);
     const chrome = originDirs(chromeProfile);
     mkdirSync(dirname(player.leveldb), { recursive: true });
@@ -1026,7 +1026,7 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
       },
       verify: async () => {
         const status = await deps.startPlayer();
-        if (!status.running) throw new Error("the headless player did not start after the sync");
+        if (!status.running) throw new Error('the headless player did not start after the sync');
         let actual: DownloadKeys;
         if (deps.readTarget) {
           actual = await deps.readTarget();
@@ -1034,7 +1034,7 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
           const client = new Client();
           try {
             const report = await listOffline(client, {
-              source: "player",
+              source: 'player',
               names: false,
               albums: true,
               tracks: true,
@@ -1052,9 +1052,9 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
           ...[...expectedAlbums].filter((id) => !actualAlbums.has(id)).map((id) => `album:${id}`),
         ];
         if (missing.length) {
-          const show = missing.slice(0, 5).join(", ");
+          const show = missing.slice(0, 5).join(', ');
           throw new Error(
-            `the player store does not contain the expected downloads after sync (missing ${missing.length}: ${show}${missing.length > 5 ? ", …" : ""})`,
+            `the player store does not contain the expected downloads after sync (missing ${missing.length}: ${show}${missing.length > 5 ? ', …' : ''})`,
           );
         }
       },
@@ -1066,9 +1066,9 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
     const updatedInventory = persistObservations(
       [
         {
-          source: "player",
+          source: 'player',
           profile: playerProfile,
-          state: "ok",
+          state: 'ok',
           tracks: [...expectedTracks],
           albums: [...expectedAlbums],
         },
