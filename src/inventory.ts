@@ -62,7 +62,8 @@ export type InventoryStatus =
   | 'first-use-empty'
   | 'unexpected-zero'
   | 'unexpected-loss'
-  | 'read-error';
+  | 'read-error'
+  | 'corrupt';
 
 export interface InventoryAssessment {
   status: InventoryStatus;
@@ -97,10 +98,30 @@ function readFileInventory(dir: string): DownloadInventory | null {
     ) {
       return null;
     }
+    for (const entry of Object.values(parsed.entries)) {
+      if (
+        !entry ||
+        !Array.isArray(entry.tracks) ||
+        !Array.isArray(entry.albums) ||
+        typeof entry.verifiedAt !== 'string'
+      ) {
+        return null;
+      }
+    }
     return parsed;
   } catch {
     return null;
   }
+}
+
+/** Is there an inventory file on disk that cannot be parsed/validated? */
+export function inventoryIsCorrupt(dir = stateDir()): boolean {
+  try {
+    readFileSync(inventoryPath(dir), 'utf8');
+  } catch {
+    return false;
+  }
+  return readFileInventory(dir) === null;
 }
 
 export { readFileInventory as readInventory };
@@ -139,10 +160,11 @@ export function resetInventoryEntry(
   profile: string,
   keys: InventoryKeys,
   verifiedAt: string,
+  opts: { allowEmpty?: boolean } = {},
 ): DownloadInventory | null {
   const tracks = cleanIds(keys.tracks);
   const albums = cleanIds(keys.albums);
-  if (!tracks.length && !albums.length) return existing;
+  if (!tracks.length && !albums.length && !opts.allowEmpty) return existing;
   const current: DownloadInventory = existing ?? {
     version: INVENTORY_VERSION,
     updatedAt: verifiedAt,
@@ -264,6 +286,9 @@ export function inventoryBannerText(assessment: InventoryAssessment): string | n
   if (assessment.status === 'first-use-empty') {
     return 'No downloads yet (no prior inventory); metadata cannot restore offline media';
   }
+  if (assessment.status === 'corrupt') {
+    return 'Download inventory is corrupt — inspect it before syncing (do not --force)';
+  }
   const prefix =
     assessment.status === 'unexpected-zero'
       ? 'Download inventory dropped to zero'
@@ -322,6 +347,7 @@ export function assessInventory(
   opts: { playerProfile?: string } = {},
 ): InventoryAssessment {
   const warnings: InventoryWarning[] = [];
+  const corrupt = inventoryIsCorrupt(dir);
   let zeroObservations = 0;
   let anyEmpty = false;
   let anyOk = false;
@@ -426,7 +452,10 @@ export function assessInventory(
 
   let status: InventoryStatus;
   let summary: string | null = null;
-  if (unexpected.length) {
+  if (corrupt) {
+    status = 'corrupt';
+    summary = `WARNING: download inventory at ${inventoryPath(dir)} is corrupt or unreadable; preserving the file and refusing automatic changes until it is inspected.`;
+  } else if (unexpected.length) {
     status = 'unexpected-zero';
     summary = `WARNING: download inventory may have been lost: ${unexpected
       .map((w) => w.message)
@@ -458,7 +487,10 @@ export function assessInventory(
   return {
     status,
     suspicious:
-      status === 'unexpected-zero' || status === 'unexpected-loss' || status === 'read-error',
+      status === 'unexpected-zero' ||
+      status === 'unexpected-loss' ||
+      status === 'read-error' ||
+      status === 'corrupt',
     warnings,
     bothProfilesEmpty,
     summary,

@@ -208,6 +208,14 @@ export interface SyncDeps {
   stopPlayer: () => Promise<void>;
   startPlayer: () => Promise<{ running: boolean }>;
   readTarget: (() => Promise<DownloadKeys>) | null;
+  pushChrome: (
+    keys: DownloadKeys,
+    opts: { profile: string; limit?: number },
+  ) => Promise<{
+    tracks: number;
+    albums: number;
+    failed: number;
+  }>;
   chromeProfile: () => string;
   playerProfile: () => string;
   stateDir: () => string;
@@ -236,6 +244,11 @@ function defaultDeps(): SyncDeps {
       return { running: Boolean(status.running) };
     },
     readTarget: null,
+    pushChrome: (keys, opts) =>
+      pushDownloadsToChrome(keys, {
+        profile: opts.profile,
+        limit: opts.limit,
+      }),
     chromeProfile: chromeProfileDir,
     playerProfile: () => join(HEADLESS_PROFILE, 'Default'),
     stateDir: baseDir,
@@ -917,43 +930,11 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
       return true;
     };
 
-    if (shouldBlock(inspection)) {
-      // Unexpected zero or an unavailable read: never propagate emptiness
-      // destructively. Report the loss and what to check instead.
-      const pending = countKeys(diff.playerOnly);
-      const chromeOnly = countKeys(diff.chromeOnly);
-      return finishWithoutPull({
-        upToDate: false,
-        blocked: true,
-        playerOnly: pending,
-        chromeOnly,
-        pending,
-        chromeRunning,
-        forced: opts.force,
-      });
-    }
-
-    if (inspection.inventory.suspicious && !shouldBlock(inspection) && !opts.force) {
-      // Reflect the one-sided loss the user is about to recover.
-      const chromeOnly = countKeys(diff.chromeOnly);
-      if (chromeOnly === 0) {
-        const pending = countKeys(diff.playerOnly);
-        return finishWithoutPull({
-          upToDate: false,
-          playerOnly: pending,
-          chromeOnly: 0,
-          pending,
-          chromeRunning,
-        });
-      }
-    }
-
     const push = async (keys: DownloadKeys) => {
       setSyncPhase('syncing', stateRoot);
-      const res = await pushDownloadsToChrome(keys, {
+      const res = await deps.pushChrome(keys, {
         profile: chromeProfile,
         limit: opts.limit,
-        onProgress: opts.onPushProgress,
       });
       pushed = { tracks: res.tracks, albums: res.albums };
       failed = res.failed;
@@ -985,6 +966,37 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
       });
     }
 
+    if (shouldBlock(inspection)) {
+      // Unexpected zero or an unavailable read: never propagate emptiness
+      // destructively. Report the loss and what to check instead.
+      const pending = countKeys(diff.playerOnly);
+      const chromeOnly = countKeys(diff.chromeOnly);
+      return finishWithoutPull({
+        upToDate: false,
+        blocked: true,
+        playerOnly: pending,
+        chromeOnly,
+        pending,
+        chromeRunning,
+        forced: opts.force,
+      });
+    }
+
+    if (inspection.inventory.suspicious && !shouldBlock(inspection) && !opts.force) {
+      // Reflect the one-sided loss the user is about to recover.
+      const chromeOnly = countKeys(diff.chromeOnly);
+      if (chromeOnly === 0) {
+        const pending = countKeys(diff.playerOnly);
+        return finishWithoutPull({
+          upToDate: false,
+          playerOnly: pending,
+          chromeOnly: 0,
+          pending,
+          chromeRunning,
+        });
+      }
+    }
+
     const plan = planSync(diff, {
       pullOnly: opts.pullOnly,
       force: opts.force,
@@ -995,6 +1007,36 @@ export async function syncChromeDownloads(opts: SyncOptions = {}): Promise<SyncR
     if (plan === 'up-to-date' || plan === 'pending') {
       const pending = countKeys(diff.playerOnly);
       const chromeOnly = countKeys(diff.chromeOnly);
+      if (opts.force && plan === 'up-to-date') {
+        const now = new Date().toISOString();
+        let inv = readInventory(stateRoot);
+        inv = resetInventoryEntry(
+          inv,
+          'player',
+          playerProfile,
+          { tracks: diff.player.tracks, albums: diff.player.albums },
+          now,
+          { allowEmpty: true },
+        );
+        inv = resetInventoryEntry(
+          inv,
+          'chrome-profile',
+          chromeProfile,
+          { tracks: diff.chrome.tracks, albums: diff.chrome.albums },
+          now,
+          { allowEmpty: true },
+        );
+        writeInventoryResult(inv, stateRoot);
+        const observation = [
+          observeKeys('player', playerProfile, diff.player),
+          observeKeys('chrome-profile', chromeProfile, diff.chrome),
+        ];
+        inspection = {
+          ...inspection,
+          observations: observation,
+          inventory: assessInventory(observation, inv, stateRoot, { playerProfile }),
+        };
+      }
       return finishWithoutPull({
         upToDate: plan === 'up-to-date' && pending === 0,
         playerOnly: pending,

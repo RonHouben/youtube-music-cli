@@ -508,10 +508,7 @@ export async function loadOfflineLibrary(
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     const hint = await elsewhere();
-    const emptyFailure = /no downloads|no offline storage|could not read any downloaded/i.test(msg);
-    const warning = emptyFailure
-      ? priorInventoryWarning('player', join(HEADLESS_PROFILE, 'Default'))
-      : '';
+    const warning = priorInventoryWarning('player', join(HEADLESS_PROFILE, 'Default'));
     throw new Error(`${msg.replace(/\.$/, '')}.${hint}${warning ? ` ${warning}` : ''}`);
   }
   if (!report.counts.albums && !report.counts.tracks) {

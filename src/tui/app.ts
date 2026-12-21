@@ -1,7 +1,9 @@
 /** Full-screen player: header, visualizer, queue and key bindings. */
+import { join } from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { emitKeypressEvents, type Key } from 'node:readline';
 import { PassThrough } from 'node:stream';
+import { HEADLESS_PROFILE } from '../cdp.js';
 import type { Client } from '../client.js';
 import { formatDate, groupCredits, type SongInfo } from '../credits.js';
 import { cachedSongIds, songInfo } from '../info.js';
@@ -1235,8 +1237,14 @@ export class Tui {
       })
       .catch((e) => {
         this.offlineError = e instanceof Error ? e.message : String(e);
-        const warning = priorInventoryWarning('player', this.offlineProfile ?? '');
-        if (warning) this.inventoryWarning = warning;
+        const warning = priorInventoryWarning(
+          'player',
+          this.offlineProfile ?? join(HEADLESS_PROFILE, 'Default'),
+        );
+        if (warning) {
+          this.inventoryWarning = warning;
+          this.inventoryStatus = this.inventoryStatus ?? 'unexpected-zero';
+        }
         return false;
       })
       .finally(() => {
@@ -2303,7 +2311,12 @@ export class Tui {
     if (loop) badges.push(loop);
     if (p?.muted) badges.push('MUTED');
     if (this.toChromePending > 0) badges.push(`↑ ${this.toChromePending} TO CHROME`);
-    if (this.inventoryStatus === 'unexpected-zero' || this.inventoryStatus === 'read-error') {
+    if (
+      this.inventoryStatus === 'unexpected-zero' ||
+      this.inventoryStatus === 'unexpected-loss' ||
+      this.inventoryStatus === 'read-error' ||
+      this.inventoryStatus === 'corrupt'
+    ) {
       badges.push('⚠ DOWNLOADS LOST?');
     }
     if (p && this.tapOff && p.hasVideo && p.playing) badges.push('NO AUDIO TAP');

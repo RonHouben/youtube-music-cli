@@ -370,6 +370,7 @@ function baseDeps(stores: {
   target?: () => Promise<DownloadKeys>;
   running?: () => boolean;
   startOk?: () => boolean;
+  push?: SyncDeps['pushChrome'];
 }): Partial<SyncDeps> {
   return {
     readChrome: stores.chrome,
@@ -378,6 +379,9 @@ function baseDeps(stores: {
     chromeRunning: () => false,
     stopPlayer: async () => undefined,
     startPlayer: async () => ({ running: stores.startOk ? stores.startOk() : true }),
+    pushChrome:
+      stores.push ??
+      (async (keys) => ({ tracks: keys.tracks.length, albums: keys.albums.length, failed: 0 })),
     chromeProfile: () => '',
     playerProfile: () => '',
     stateDir: () => '',
@@ -1079,6 +1083,10 @@ test('--to-chrome pushes from an intact player into a lost Chrome store without 
       ...baseDeps({
         chrome: async () => chromeState,
         player: async () => playerState,
+        push: async (pushedKeys) => {
+          chromeState = pushedKeys;
+          return { tracks: pushedKeys.tracks.length, albums: pushedKeys.albums.length, failed: 0 };
+        },
       }),
       chromeProfile: () => f.chromeProfile,
       playerProfile: () => f.playerProfile,
@@ -1104,6 +1112,10 @@ test('--to-chrome pushes from an intact player into a lost Chrome store without 
       check: true,
     });
     assert.equal(res.blocked, undefined);
+    assert.equal(res.pushed?.tracks, 1);
+    assert.equal(res.pushed?.albums, 1);
+    assert.deepEqual(chromeState, keys(['t1'], ['a1']));
+    assert.equal(res.upToDate, true);
   } finally {
     rmSync(f.root, { recursive: true, force: true });
   }
@@ -1161,5 +1173,71 @@ test('missing downloads database on a first-use profile is empty, not a read err
     assert.equal(first.inventory.status, 'first-use-empty');
   } finally {
     rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('--force resets the verified baseline when both profiles are already empty', async () => {
+  const f = makeSyncFixture();
+  try {
+    const deps = {
+      ...baseDeps({
+        chrome: async () => keys(['t1'], ['a1']),
+        player: async () => keys(['t1'], ['a1']),
+      }),
+      chromeProfile: () => f.chromeProfile,
+      playerProfile: () => f.playerProfile,
+      stateDir: () => f.stateDir,
+    };
+    await syncChromeDownloads({ stateDir: f.stateDir, deps });
+    const emptyDeps = {
+      ...deps,
+      readChrome: async () => keys([]),
+      readPlayer: async () => keys([]),
+    };
+    const forced = await syncChromeDownloads({
+      stateDir: f.stateDir,
+      deps: emptyDeps,
+      force: true,
+    });
+    assert.notEqual(forced.inventory?.status, 'unexpected-zero');
+    assert.notEqual(forced.inventory?.status, 'unexpected-loss');
+    const next = await syncChromeDownloads({ stateDir: f.stateDir, deps: emptyDeps });
+    assert.equal(next.blocked, undefined);
+    assert.notEqual(next.inventory?.suspicious, true);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('corrupt inventory file is reported as suspicious and preserves the file', async () => {
+  const root = fixtureRoot();
+  try {
+    const { inventoryPath, inventoryIsCorrupt } = await import('./inventory.js');
+    const playerProfile = join(root, 'player', 'Default');
+    writeFileSync(inventoryPath(root), '{not json');
+    assert.equal(inventoryIsCorrupt(root), true);
+    const assessment = assessInventory(
+      [observeKeys('player', playerProfile, keys([]))],
+      null,
+      root,
+      { playerProfile },
+    );
+    assert.equal(assessment.status, 'corrupt');
+    assert.equal(assessment.suspicious, true);
+    assert.match(assessment.summary ?? '', /corrupt/);
+    assert.equal(readFileSync(inventoryPath(root), 'utf8'), '{not json');
+    // Malformed entries are rejected cleanly rather than crashing callers.
+    writeFileSync(
+      inventoryPath(root),
+      JSON.stringify({ version: 1, updatedAt: 'x', entries: { bad: {} } }),
+    );
+    assert.equal(readInventory(root), null);
+    assert.doesNotThrow(() =>
+      assessInventory([observeKeys('player', playerProfile, keys(['t1']))], null, root, {
+        playerProfile,
+      }),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
