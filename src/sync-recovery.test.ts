@@ -1137,3 +1137,29 @@ test('one-sided player loss is not auto-recovered when Chrome also lost items', 
     rmSync(f.root, { recursive: true, force: true });
   }
 });
+
+test('missing downloads database on a first-use profile is empty, not a read error', async () => {
+  const f = makeSyncFixture();
+  try {
+    rmSync(f.chromeLeveldb, { recursive: true, force: true });
+    rmSync(f.chromeBlob, { recursive: true, force: true });
+    const deps = {
+      ...baseDeps({
+        chrome: async () => keys([]),
+        player: async () => keys([]),
+      }),
+      chromeProfile: () => f.chromeProfile,
+      playerProfile: () => f.playerProfile,
+      stateDir: () => f.stateDir,
+    };
+    const first = await inspectDownloads({
+      chromeProfile: f.chromeProfile,
+      playerProfile: f.playerProfile,
+      stateDir: f.stateDir,
+      deps,
+    });
+    assert.equal(first.inventory.status, 'first-use-empty');
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
