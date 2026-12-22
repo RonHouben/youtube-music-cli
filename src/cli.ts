@@ -42,8 +42,15 @@ import {
 import { loopBetween, loopPhase, markLoop, NO_LOOP, type LoopState } from './loop.js';
 import { runCalibration, saveCalibration, suggestedMap, summarise } from './pedal-guide.js';
 import { parseSeek } from './time.js';
-import { listOffline, loadOfflineIndex, normTitle, reportJson, type OfflineIndex } from './offline.js';
-import { chromeProfileInUse, diffDownloads, syncChromeDownloads } from './sync.js';
+import {
+  listOffline,
+  loadOfflineIndex,
+  normTitle,
+  reportJson,
+  type OfflineIndex,
+} from './offline.js';
+import { inspectDownloads, syncChromeDownloads } from './sync.js';
+import { syncStatusLines } from './inventory.js';
 import { downloadTarget } from './download.js';
 import { runTui } from './tui/app.js';
 import { parseVisualizerChoice, VISUALIZER_CHOICES } from './tui/mood.js';
@@ -58,7 +65,10 @@ program
   .version('1.6.0')
   .option('--json', 'JSON output (the default)')
   .option('--text', 'human-readable output instead of JSON')
-  .option('--offline', 'only use downloaded songs; play and queue fail, reads filter (also YTM_OFFLINE=1)')
+  .option(
+    '--offline',
+    'only use downloaded songs; play and queue fail, reads filter (also YTM_OFFLINE=1)',
+  )
   .option('--headless', 'run the private headless Chrome player (the default, and only backend)')
   .showHelpAfterError();
 
@@ -144,7 +154,9 @@ function offlineIndex(names = false): Promise<OfflineIndex> {
 }
 
 const notDownloaded = (what: string) =>
-  new Error(`${what} is not downloaded; offline mode only uses downloaded songs (drop --offline to play it online)`);
+  new Error(
+    `${what} is not downloaded; offline mode only uses downloaded songs (drop --offline to play it online)`,
+  );
 
 /** Did any downloaded album carry this title? Cheap stand-in for a playlist id. */
 function titleMatches(idx: OfflineIndex, title: string): boolean {
@@ -212,7 +224,10 @@ async function playSong(query: string) {
     const pick = downloadedSong(songs, await offlineIndex());
     if (!pick) throw notDownloaded(`"${query}"`);
     const state = await client.playVideo(pick.videoId);
-    return out({ played: pick, state, offline: true }, `▶ ${pick.title} — ${pick.artist} (offline)`);
+    return out(
+      { played: pick, state, offline: true },
+      `▶ ${pick.title} — ${pick.artist} (offline)`,
+    );
   }
   const pick = songs[0];
   const download = await downloadSong(pick);
@@ -266,8 +281,12 @@ program
   .description('full-screen player with braille artwork and a live audio visualizer')
   .option('--fps <n>', 'frames per second', '30')
   .option('--no-queue', 'hide the queue pane')
-  .option('--vis <mode>', `visualizer: auto or ${VISUALIZER_CHOICES.filter((id) => id !== 'auto').join(', ')}`, 'auto')
-  .option('--sync', "force a Chrome download import in the background")
+  .option(
+    '--vis <mode>',
+    `visualizer: auto or ${VISUALIZER_CHOICES.filter((id) => id !== 'auto').join(', ')}`,
+    'auto',
+  )
+  .option('--sync', 'force a Chrome download import in the background')
   .option('--no-sync', "don't check for or import Chrome downloads")
   .action(async (opts: { fps: string; queue: boolean; sync?: boolean; vis: string }) => {
     try {
@@ -288,31 +307,39 @@ program
     }
   });
 
-program.command('pause').description('pause playback').action(async () => {
-  try {
-    const before = await client.nowPlaying();
-    if (before.playing) await client.pause();
-    const np = await client.nowPlaying();
-    if (before.playing && np.playing) throw new Error('the player did not pause');
-    out(np, `⏸ ${np.title ?? 'nothing playing'}`);
-  } catch (e) {
-    fail(e);
-  }
-});
-
-program.command('resume').description('resume playback').action(async () => {
-  try {
-    const before = await client.nowPlaying();
-    if (!before.playing) await client.play();
-    const np = await client.nowPlaying();
-    if (before.title && !before.playing && !np.playing) {
-      throw new Error('the player did not start; open the player (ytm browser status) and try again');
+program
+  .command('pause')
+  .description('pause playback')
+  .action(async () => {
+    try {
+      const before = await client.nowPlaying();
+      if (before.playing) await client.pause();
+      const np = await client.nowPlaying();
+      if (before.playing && np.playing) throw new Error('the player did not pause');
+      out(np, `⏸ ${np.title ?? 'nothing playing'}`);
+    } catch (e) {
+      fail(e);
     }
-    out(np, `▶ ${np.title ?? 'nothing playing'}`);
-  } catch (e) {
-    fail(e);
-  }
-});
+  });
+
+program
+  .command('resume')
+  .description('resume playback')
+  .action(async () => {
+    try {
+      const before = await client.nowPlaying();
+      if (!before.playing) await client.play();
+      const np = await client.nowPlaying();
+      if (before.title && !before.playing && !np.playing) {
+        throw new Error(
+          'the player did not start; open the player (ytm browser status) and try again',
+        );
+      }
+      out(np, `▶ ${np.title ?? 'nothing playing'}`);
+    } catch (e) {
+      fail(e);
+    }
+  });
 
 program
   .command('stop')
@@ -331,15 +358,18 @@ program
     }
   });
 
-program.command('toggle').description('toggle play/pause').action(async () => {
-  try {
-    await client.toggle();
-    const np = await client.nowPlaying();
-    out(np, `${np.playing ? '▶' : '⏸'} ${np.title ?? 'nothing playing'}`);
-  } catch (e) {
-    fail(e);
-  }
-});
+program
+  .command('toggle')
+  .description('toggle play/pause')
+  .action(async () => {
+    try {
+      await client.toggle();
+      const np = await client.nowPlaying();
+      out(np, `${np.playing ? '▶' : '⏸'} ${np.title ?? 'nothing playing'}`);
+    } catch (e) {
+      fail(e);
+    }
+  });
 
 for (const [name, fn, icon] of [
   ['next', () => client.next(), '⏭'],
@@ -358,23 +388,25 @@ for (const [name, fn, icon] of [
     });
 }
 
-program.command('now').description('show the current track').action(async () => {
-  try {
-    const np = await client.nowPlaying();
-    const level =
-      np.volume == null ? '' : ` • vol ${np.muted ? 'muted' : `${np.volume}%`}`;
-    out(
-      np,
-      np.title
-        ? `${np.playing ? '▶' : '⏸'} ${np.title}\n  ${np.byline ?? ''}\n  ${np.time ?? ''}${level}${
-            np.liked ? ' • ♥' : ''
-          }`
-        : 'Nothing playing',
-    );
-  } catch (e) {
-    fail(e);
-  }
-});
+program
+  .command('now')
+  .description('show the current track')
+  .action(async () => {
+    try {
+      const np = await client.nowPlaying();
+      const level = np.volume == null ? '' : ` • vol ${np.muted ? 'muted' : `${np.volume}%`}`;
+      out(
+        np,
+        np.title
+          ? `${np.playing ? '▶' : '⏸'} ${np.title}\n  ${np.byline ?? ''}\n  ${np.time ?? ''}${level}${
+              np.liked ? ' • ♥' : ''
+            }`
+          : 'Nothing playing',
+      );
+    } catch (e) {
+      fail(e);
+    }
+  });
 
 program
   .command('info [query]')
@@ -428,23 +460,29 @@ program
     },
   );
 
-program.command('like').description('like the current track').action(async () => {
-  try {
-    await client.like(true);
-    out({ liked: true }, '♥ liked');
-  } catch (e) {
-    fail(e);
-  }
-});
+program
+  .command('like')
+  .description('like the current track')
+  .action(async () => {
+    try {
+      await client.like(true);
+      out({ liked: true }, '♥ liked');
+    } catch (e) {
+      fail(e);
+    }
+  });
 
-program.command('unlike').description('unlike the current track').action(async () => {
-  try {
-    await client.like(false);
-    out({ liked: false }, '♡ unliked');
-  } catch (e) {
-    fail(e);
-  }
-});
+program
+  .command('unlike')
+  .description('unlike the current track')
+  .action(async () => {
+    try {
+      await client.like(false);
+      out({ liked: false }, '♡ unliked');
+    } catch (e) {
+      fail(e);
+    }
+  });
 
 program
   .command('rate [value]')
@@ -463,7 +501,8 @@ program
       else if (token === 'reset') next = 1;
       else {
         const n = Number(token.replace(/%$/, ''));
-        if (!Number.isFinite(n) || n <= 0) throw new Error(`Invalid rate "${value}": use 0.5, 125% or up/down`);
+        if (!Number.isFinite(n) || n <= 0)
+          throw new Error(`Invalid rate "${value}": use 0.5, 125% or up/down`);
         next = token.endsWith('%') || n > 4 ? n / 100 : n;
       }
       const rate = await client.setPlaybackRate(next);
@@ -564,19 +603,35 @@ function stepRate(current: number, dir: 1 | -1): number {
 // ---------------------------------------------------------------- pedal
 const loopText = (l: LoopState) => {
   if (l.a == null) return 'loop off';
-  return l.b == null ? `loop start ${clock(l.a)} (tap again for the end)` : `loop ${clock(l.a)} → ${clock(l.b)}`;
+  return l.b == null
+    ? `loop start ${clock(l.a)} (tap again for the end)`
+    : `loop ${clock(l.a)} → ${clock(l.b)}`;
 };
 
 /** Run one pedal action; returns a short note for the log, if any. */
 async function runPedalAction(action: PedalAction): Promise<string | void> {
   switch (action) {
-    case 'toggle': await client.toggle(); break;
-    case 'play': await client.play(); break;
-    case 'pause': await client.pause(); break;
-    case 'next': await client.next(); break;
-    case 'prev': await client.previous(); break;
-    case 'like': await client.like(true); break;
-    case 'unlike': await client.like(false); break;
+    case 'toggle':
+      await client.toggle();
+      break;
+    case 'play':
+      await client.play();
+      break;
+    case 'pause':
+      await client.pause();
+      break;
+    case 'next':
+      await client.next();
+      break;
+    case 'prev':
+      await client.previous();
+      break;
+    case 'like':
+      await client.like(true);
+      break;
+    case 'unlike':
+      await client.like(false);
+      break;
     case 'seek_forward':
     case 'seek_back':
     case 'seek_forward_far':
@@ -669,12 +724,10 @@ program
           return `${r.title.padEnd(38)} ${what}${extra}`;
         });
         const map = suggestedMap(results);
-        out({ path, summary: results.map(summarise), suggestedMap: map }, [
-          ...rows,
-          '',
-          `saved: ${path}`,
-          map ? `try:   ytm listen --map "${map}"` : '',
-        ].join('\n'));
+        out(
+          { path, summary: results.map(summarise), suggestedMap: map },
+          [...rows, '', `saved: ${path}`, map ? `try:   ytm listen --map "${map}"` : ''].join('\n'),
+        );
         return;
       }
       let map: Record<string, PedalAction>;
@@ -726,7 +779,8 @@ program
           if (event.event !== 'press') return;
           const action = map[event.chord];
           if (opts.learn || !action) {
-            if (!isText()) console.log(JSON.stringify({ chord: event.chord, action: action ?? null }));
+            if (!isText())
+              console.log(JSON.stringify({ chord: event.chord, action: action ?? null }));
             else
               log(
                 `${event.chord}  ${
@@ -738,7 +792,8 @@ program
           chain = chain.then(async () => {
             try {
               const note = await runPedalAction(action);
-              if (!isText()) console.log(JSON.stringify({ chord: event.chord, action, note: note ?? null }));
+              if (!isText())
+                console.log(JSON.stringify({ chord: event.chord, action, note: note ?? null }));
               else log(`${event.chord} → ${action}${note ? `  (${note})` : ''}`);
             } catch (e) {
               console.error(`error: ${e instanceof Error ? e.message : String(e)}`);
@@ -765,10 +820,8 @@ program
         .join(', ');
       log(`listening for "${opts.device}" — Ctrl+C to stop`);
       log(`  map: ${chords}`);
-      log(
-        `  remap: ${opts.remap ? 'pedal keys are silenced for other apps' : 'off'}`,
-      );
-        log('  allow Input Monitoring for your terminal in System Settings > Privacy & Security');
+      log(`  remap: ${opts.remap ? 'pedal keys are silenced for other apps' : 'off'}`);
+      log('  allow Input Monitoring for your terminal in System Settings > Privacy & Security');
     },
   );
 
@@ -806,7 +859,10 @@ library
     try {
       let albums = await libraryAlbums();
       if (offlineMode()) albums = await downloadedAlbums(albums, await offlineIndex(true));
-      out(albums, albums.map((a) => `${a.title} — ${a.artist}${a.year ? ` (${a.year})` : ''}`).join('\n'));
+      out(
+        albums,
+        albums.map((a) => `${a.title} — ${a.artist}${a.year ? ` (${a.year})` : ''}`).join('\n'),
+      );
     } catch (e) {
       fail(e);
     }
@@ -960,9 +1016,7 @@ queue
     try {
       const songs = await searchSongs(query, 5);
       if (!songs.length) throw new Error(`No songs found for "${query}"`);
-      const pick = offlineMode()
-        ? downloadedSong(songs, await offlineIndex())
-        : songs[0];
+      const pick = offlineMode() ? downloadedSong(songs, await offlineIndex()) : songs[0];
       if (!pick) throw notDownloaded(`"${query}"`);
       await client.searchPage(`${pick.title} ${pick.artist}`);
       const res = await client.queueAddRow('ytmusic-responsive-list-item-renderer', {
@@ -994,13 +1048,20 @@ download
       const limit = Number(opts.limit);
       const batch = limit > 0 ? albums.slice(0, limit) : albums;
       if (opts.dryRun) {
-        out({ total: albums.length, batch: batch.length, dryRun: true }, `Would check ${batch.length} of ${albums.length} albums`);
+        out(
+          { total: albums.length, batch: batch.length, dryRun: true },
+          `Would check ${batch.length} of ${albums.length} albums`,
+        );
         return;
       }
       const stats = await client.downloadAllMissing(batch, (n, total, title, action) => {
-        if (n % 10 === 0 || action !== 'already_downloaded') log(`${n}/${total} ${action} ${title}`);
+        if (n % 10 === 0 || action !== 'already_downloaded')
+          log(`${n}/${total} ${action} ${title}`);
       });
-      out(stats, `downloaded ${stats.downloaded}, already ${stats.already}, failed ${stats.failed}`);
+      out(
+        stats,
+        `downloaded ${stats.downloaded}, already ${stats.already}, failed ${stats.failed}`,
+      );
     } catch (e) {
       fail(e);
     }
@@ -1036,7 +1097,8 @@ download
         { onProgress: (state) => log(state) },
       );
       if (!res.ok) throw new Error(res.message);
-      const matched = res.videoId && res.videoId !== pick.videoId ? ` (matched version ${res.videoId})` : '';
+      const matched =
+        res.videoId && res.videoId !== pick.videoId ? ` (matched version ${res.videoId})` : '';
       out(
         {
           downloaded: pick,
@@ -1146,7 +1208,14 @@ program
         if (!report.counts.albums && !report.counts.tracks) {
           log('No downloads found in the player profile or the Chrome profile.');
         }
-        console.log(JSON.stringify(reportJson(report), null, 2));
+        const json = reportJson(report);
+        const inspected = await inspectDownloads({ chromeProfile: opts.profile }).catch(() => null);
+        if (inspected && inspected.inventory.status !== 'ok') {
+          json.inventory = inspected.inventory;
+          if (inspected.inventory.summary) log(inspected.inventory.summary);
+          for (const step of inspected.inventory.guidance) log(`  - ${step}`);
+        }
+        console.log(JSON.stringify(json, null, 2));
       } catch (e) {
         fail(e);
       }
@@ -1175,16 +1244,24 @@ program
     }) => {
       try {
         if (opts.status) {
-          const diff = await diffDownloads();
-          const chromeRunning = chromeProfileInUse();
-          const lines = [
-            `player: ${diff.player.tracks.length} tracks / ${diff.player.albums.length} albums`,
-            `chrome: ${diff.chrome.tracks.length} tracks / ${diff.chrome.albums.length} albums`,
-            `only in player: ${diff.playerOnly.tracks.length} tracks / ${diff.playerOnly.albums.length} albums`,
-            `only in Chrome: ${diff.chromeOnly.tracks.length} tracks / ${diff.chromeOnly.albums.length} albums`,
-            `Chrome ${chromeRunning ? 'is running' : 'is quit'}`,
-          ];
-          out({ ...diff, chromeRunning }, lines.join('\n'));
+          const inspected = await inspectDownloads();
+          const diff = inspected.diff;
+          const chromeRunning = inspected.chromeRunning;
+          const lines = syncStatusLines({
+            player: { tracks: diff.player.tracks.length, albums: diff.player.albums.length },
+            chrome: { tracks: diff.chrome.tracks.length, albums: diff.chrome.albums.length },
+            playerOnly: {
+              tracks: diff.playerOnly.tracks.length,
+              albums: diff.playerOnly.albums.length,
+            },
+            chromeOnly: {
+              tracks: diff.chromeOnly.tracks.length,
+              albums: diff.chromeOnly.albums.length,
+            },
+            chromeRunning,
+            inventory: inspected.inventory,
+          });
+          out({ ...diff, chromeRunning, inventory: inspected.inventory }, lines.join('\n'));
           return;
         }
 
@@ -1234,6 +1311,19 @@ program
           lines.push(
             `${res.chromeOnly} download${res.chromeOnly === 1 ? '' : 's'} still only in Chrome — run ytm sync`,
           );
+        }
+        if (res.backupPaths?.length) {
+          lines.push(`backups kept (could not clean): ${res.backupPaths.join(', ')}`);
+        }
+        if (res.inventory && res.inventory.status !== 'ok') {
+          if (res.inventory.summary) lines.unshift(res.inventory.summary);
+          if (res.blocked) {
+            lines.push('sync refused to replace stores because the download inventory looks lost');
+          }
+          if (res.inventory.guidance.length) {
+            lines.push('', 'Recovery (non-destructive):');
+            for (const step of res.inventory.guidance) lines.push(`  - ${step}`);
+          }
         }
         if (!lines.length) lines.push('downloads are already up to date');
         out(res, lines.join('\n'));
@@ -1333,6 +1423,12 @@ program
       report.albums = (await libraryAlbums()).length;
     } catch (e) {
       report.api = { error: e instanceof Error ? e.message : String(e) };
+    }
+    try {
+      const inspected = await inspectDownloads();
+      if (inspected.inventory.status !== 'ok') report.inventory = inspected.inventory;
+    } catch {
+      /* diagnostics stay best-effort */
     }
     if ((report.player as { running?: boolean })?.running) {
       try {

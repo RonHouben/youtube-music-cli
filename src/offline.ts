@@ -19,7 +19,8 @@ import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, unlinkSync } from
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CHROME, Cdp, headlessStatus } from './cdp.js';
+import { CHROME, Cdp, HEADLESS_PROFILE, headlessStatus } from './cdp.js';
+import { priorInventoryWarning } from './inventory.js';
 import { chromeArgs } from './platform.js';
 import { chromeProfileDir } from './chrome-cookies.js';
 import { resolveNames } from './names.js';
@@ -291,7 +292,16 @@ export async function readChromeOffline(profile = chromeProfileDir()): Promise<S
 
     const tab: JsTab = { js: (expr) => cdp.evaluate<any>(expr).then((v) => v ?? null) };
     const result = await scan(tab);
-    debug('scan', result.state, 'dbs', result.databases, 'media', result.mediaKeys?.length, 'entity', result.entityKeys?.length);
+    debug(
+      'scan',
+      result.state,
+      'dbs',
+      result.databases,
+      'media',
+      result.mediaKeys?.length,
+      'entity',
+      result.entityKeys?.length,
+    );
     return result;
   } finally {
     await browser?.send('Browser.close', {}, 4000).catch(() => undefined);
@@ -315,7 +325,9 @@ function build(found: Scan): { albums: NamedItem[]; tracks: NamedItem[] } {
 }
 
 function isEmpty(found: Scan): boolean {
-  return !parseMediaKeys(found.mediaKeys ?? []).length && !parseEntityKeys(found.entityKeys ?? []).length;
+  return (
+    !parseMediaKeys(found.mediaKeys ?? []).length && !parseEntityKeys(found.entityKeys ?? []).length
+  );
 }
 
 export async function listOffline(
@@ -443,7 +455,10 @@ export function buildIndex(report: OfflineReport): OfflineIndex {
     tracks: new Set(ids(report.tracks)),
     albums: new Set(ids(report.albums)),
     albumTitles: new Set(
-      report.albums.map((it) => it.title).filter((t): t is string => Boolean(t)).map(normTitle),
+      report.albums
+        .map((it) => it.title)
+        .filter((t): t is string => Boolean(t))
+        .map(normTitle),
     ),
     named: report.named,
     source: report.source,
@@ -493,12 +508,16 @@ export async function loadOfflineLibrary(
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     const hint = await elsewhere();
-    throw new Error(`${msg.replace(/\.$/, '')}.${hint}`);
+    const warning = priorInventoryWarning('player', join(HEADLESS_PROFILE, 'Default'));
+    throw new Error(`${msg.replace(/\.$/, '')}.${hint}${warning ? ` ${warning}` : ''}`);
   }
   if (!report.counts.albums && !report.counts.tracks) {
     const hint = await elsewhere();
+    const warning = priorInventoryWarning('player', join(HEADLESS_PROFILE, 'Default'));
     throw new Error(
-      `no downloads in the player being driven.${hint || ' Download something first.'}`,
+      `no downloads in the player being driven.${warning ? ` ${warning}` : ''}${
+        hint || ' Download something first.'
+      }`,
     );
   }
   const index = buildIndex(report);

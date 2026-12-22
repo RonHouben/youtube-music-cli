@@ -408,6 +408,63 @@ most downloads, and leftover ids are looked up individually — then cached in
 large import takes a few seconds; later runs reuse the cache. If the API is
 unreachable, the result lists the stored IDs.
 
+### Download inventory and recovery
+
+`ytm` keeps a durable last-known verified download inventory in
+`~/Library/Application Support/ytm/download-inventory.json` on macOS
+(`$XDG_STATE_HOME/ytm/download-inventory.json` on Linux), outside both
+browser profiles. Each entry records the source (`player` or `chrome-profile`),
+the profile path, the download IDs and when they were last verified. It is only
+updated from a non-empty authoritative read, never from an empty or failed one.
+
+If a profile that previously held downloads drops to zero or loses previously
+verified IDs, or a read becomes unavailable, `ytm sync`, `ytm sync --status`,
+`ytm doctor`, `ytm downloads` and the TUI banner show a warning even when the
+two empty profiles agree (`upToDate=true`). Normal `ytm sync` blocks
+destructive changes in that state until you inspect; `--force` confirms a
+replacement and resets the verified baseline. A one-sided empty player with an
+intact Chrome store is recovered by the normal sync, and `ytm sync --to-chrome`
+pushes an intact player into a lost Chrome store without `--force`. A first-use
+empty library is reported as such, with no prior inventory to compare against.
+
+`ytm sync` is rollback safe. It stages both stores completely before touching
+the originals, records which paths it actually changed, restores them on any
+partial swap, restart or validation failure, and keeps `*.pre-sync-*` backups
+until a fresh authoritative read after restart proves the expected download IDs
+are present. Only then are the backups removed. Matching counts, cached titles
+or two empty results are not accepted as proof.
+
+If recovery itself fails, the backups are kept and the error names their paths.
+Recovery is always manual and non-destructive:
+
+1. Check the account and profile first: `ytm doctor`, `ytm sync --status`,
+   `ytm downloads --ids --source player`, and `ytm downloads --source
+   chrome-profile --profile <dir>`.
+2. Do not run `ytm sync --force`, clear profile data or start a bulk
+   re-download — two empty profiles agreeing on zero does not prove the reset
+   was intentional.
+3. Quit ytm and Chrome, then copy the player profile
+   (`$XDG_STATE_HOME/ytm/headless`, `~/Library/Application Support/ytm/headless`
+   on macOS), the Chrome IndexedDB folder and `download-inventory.json` aside.
+4. Inspect the inventory IDs and any `*.pre-sync-*` folders beside the
+   IndexedDB stores; compare them with the current stores before restoring.
+5. If one profile still holds the expected IDs, confirm it and run the normal
+   `ytm sync` without `--force` (or the normal sync for a lost player, or
+   `ytm sync --to-chrome` for a lost Chrome store). To restore a backup, copy
+   the current folder aside first and restore only what is missing.
+
+Limits: metadata alone cannot restore offline media. Download IDs, cached
+titles and the inventory are not media; only a profile/media backup or
+downloading again restores the files. With no prior verified inventory, an
+empty library cannot be distinguished from first use. On the reported macOS
+incident, the timing observations (media directory modified shortly after a
+page load, Chrome's databases recreated later, reauthentication, zero downloads
+in both profiles) cannot by themselves prove deletion cause: session loss,
+startup sync and the sync rollback defect are not distinguishable from those
+observations alone. The fixtures reproduce the mechanisms, not the historical
+cause; only inspecting a preserved backup or the profile's own logs can settle
+that. No automatic recovery is run.
+
 Downloads belong to one profile, and Google does not sync them between
 profiles. `ytm sync` keeps the two stores in step without silently dropping a
 download:

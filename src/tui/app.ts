@@ -1,7 +1,9 @@
 /** Full-screen player: header, visualizer, queue and key bindings. */
+import { join } from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { emitKeypressEvents, type Key } from 'node:readline';
 import { PassThrough } from 'node:stream';
+import { HEADLESS_PROFILE } from '../cdp.js';
 import type { Client } from '../client.js';
 import { formatDate, groupCredits, type SongInfo } from '../credits.js';
 import { cachedSongIds, songInfo } from '../info.js';
@@ -19,11 +21,7 @@ import { Canvas, modalRect } from './canvas.js';
 import { editInput, insertText, scrollStart, type EditKey, type LineInput } from './input.js';
 import { loopBadge, timelineCells, timelinePosition } from './timeline.js';
 import { THEME, Visualizer } from './scene.js';
-import {
-  artPrior,
-  VisualDirector,
-  type VisualizerChoice,
-} from './mood.js';
+import { artPrior, VisualDirector, type VisualizerChoice } from './mood.js';
 import { fallbackArt, gridFromPixels, type ArtGrid } from './art.js';
 import { createMouseFilter, MOUSE_OFF, MOUSE_ON, type MouseEvent } from './mouse.js';
 import { Crossfader } from './crossfade.js';
@@ -35,6 +33,11 @@ import {
   type PlayerProbe,
 } from './probe.js';
 import { loadOfflineLibrary, type OfflineReport } from '../offline.js';
+import {
+  inventoryBannerText,
+  priorInventoryWarning,
+  type InventoryAssessment,
+} from '../inventory.js';
 import { chromeProfileInUse, readSyncLock, readSyncState } from '../sync.js';
 import {
   describeTarget,
@@ -56,12 +59,7 @@ import {
   type ResultKind,
   type SearchResult,
 } from './search.js';
-import {
-  detailKey,
-  loadSearchDetail,
-  type DetailTrack,
-  type SearchDetail,
-} from './details.js';
+import { detailKey, loadSearchDetail, type DetailTrack, type SearchDetail } from './details.js';
 import {
   ALT_OFF,
   ALT_ON,
@@ -250,10 +248,7 @@ export function queueStartIndex(items: Array<{ current: boolean }>): number {
 }
 
 /** Keep a queue selection on the current or an upcoming row. */
-export function clampQueueSelection(
-  items: Array<{ current: boolean }>,
-  selected: number,
-): number {
+export function clampQueueSelection(items: Array<{ current: boolean }>, selected: number): number {
   return Math.max(queueStartIndex(items), Math.min(selected, items.length - 1));
 }
 
@@ -268,11 +263,7 @@ export function moveQueueSelection(
 }
 
 /** Clamp a relative seek to the track, leaving a little room at the end. */
-export function seekPosition(
-  elapsed: number,
-  delta: number,
-  duration: number | null,
-): number {
+export function seekPosition(elapsed: number, delta: number, duration: number | null): number {
   const target = Math.max(0, elapsed + delta);
   return duration === null ? target : Math.min(target, Math.max(0, duration - 0.25));
 }
@@ -425,6 +416,13 @@ export class Tui {
   private syncStartedAt = 0;
   /** Downloads that exist only in the player and are waiting for Chrome. */
   private toChromePending = 0;
+  /** Persistent warning when a download inventory unexpectedly dropped or failed to read. */
+  private inventoryWarning: string | null = null;
+  private inventoryBanner: string | null = null;
+  /** Status of the last inventory check, for the header badge. */
+  private inventoryStatus: InventoryAssessment['status'] | null = null;
+  /** Player profile path from the sync status, used to check the durable inventory. */
+  private offlineProfile: string | null = null;
   private readonly syncOption: boolean | undefined;
 
   private prevLines: string[] | null = null;
@@ -595,7 +593,16 @@ export class Tui {
     process.on('exit', this.restore);
     this.measure();
     this.running = true;
-    this.toChromePending = readSyncState()?.playerOnly ?? 0;
+    const startupState = readSyncState();
+    this.toChromePending = startupState?.playerOnly ?? 0;
+    if (startupState?.inventory && startupState.inventory.status !== 'ok') {
+      this.inventoryStatus = startupState.inventory.status;
+      this.inventoryWarning = startupState.inventory.summary ?? startupState.inventory.status;
+      this.inventoryBanner = inventoryBannerText(
+        startupState.inventory as unknown as InventoryAssessment,
+      );
+    }
+    this.offlineProfile = null;
     this.loop();
     const syncing = this.startSyncIfNeeded();
     if (this.offline && !syncing) this.loadOffline();
@@ -1014,12 +1021,29 @@ export class Tui {
     this.lastQueueAt = 0;
     this.error = null;
 
+    if (state?.inventory && state.inventory.status !== 'ok') {
+      this.inventoryStatus = state.inventory.status;
+      this.inventoryWarning = state.inventory.summary ?? 'download inventory may have been lost';
+      this.inventoryBanner = inventoryBannerText(state.inventory as unknown as InventoryAssessment);
+      this.offlineProfile =
+        state.inventory.warnings.find((w) => w.source === 'player')?.profile ?? this.offlineProfile;
+    } else if (!failed && state) {
+      this.inventoryStatus = null;
+      this.inventoryWarning = null;
+      this.inventoryBanner = null;
+    }
+
     if (failed) {
       this.setStatus(`sync failed: ${state?.error ?? 'run ytm sync for details'}`, 'alert');
       return;
     }
 
-    if (pending) {
+    if (state?.inventory?.suspicious) {
+      this.setStatus(
+        'WARNING: download inventory may be lost — run ytm sync --status for recovery steps',
+        'alert',
+      );
+    } else if (pending) {
       this.setStatus(
         `${pending} download${pending === 1 ? '' : 's'} waiting for Chrome` +
           (failedCount ? ` · ${failedCount} failed` : '') +
@@ -1036,6 +1060,8 @@ export class Tui {
           (failedCount ? ` · ${failedCount} failed` : ''),
         'ok',
       );
+    } else if (this.inventoryWarning) {
+      this.setStatus(this.inventoryWarning, 'info');
     } else if (state?.upToDate) {
       this.setStatus('downloads are up to date', 'ok');
     } else if (state?.tracks != null) {
@@ -1068,8 +1094,7 @@ export class Tui {
   private targetDownloaded(target: DownloadTarget, result: SearchResult): boolean {
     if (target.kind === 'song') return this.downloaded(target.videoId);
     return Boolean(
-      result.downloaded ||
-        (target.playlistId && this.offlineAlbums?.has(target.playlistId)),
+      result.downloaded || (target.playlistId && this.offlineAlbums?.has(target.playlistId)),
     );
   }
 
@@ -1167,15 +1192,12 @@ export class Tui {
       () => final,
       async () => {
         const outcome = await downloadTarget(this.client, target, {
-          onProgress: (state) =>
-            this.setStatus(`${describeTarget(target)}: ${state}`, 'info'),
+          onProgress: (state) => this.setStatus(`${describeTarget(target)}: ${state}`, 'info'),
         });
         if (!outcome.ok) throw new Error(outcome.message);
         this.markDownloaded(result, target, outcome);
         const differentVersion =
-          target.kind === 'song' &&
-          Boolean(outcome.videoId) &&
-          outcome.videoId !== target.videoId;
+          target.kind === 'song' && Boolean(outcome.videoId) && outcome.videoId !== target.videoId;
         const base = differentVersion
           ? 'saved a matching version'
           : `saved ${describeTarget(target)}`;
@@ -1215,6 +1237,14 @@ export class Tui {
       })
       .catch((e) => {
         this.offlineError = e instanceof Error ? e.message : String(e);
+        const warning = priorInventoryWarning(
+          'player',
+          this.offlineProfile ?? join(HEADLESS_PROFILE, 'Default'),
+        );
+        if (warning) {
+          this.inventoryWarning = warning;
+          this.inventoryStatus = this.inventoryStatus ?? 'unexpected-zero';
+        }
         return false;
       })
       .finally(() => {
@@ -1290,8 +1320,7 @@ export class Tui {
     const skip = () =>
       delta > 0
         ? this.action('next track', async () => {
-            const nextId =
-              (await this.client.queueAdjacentVideoId?.(1).catch(() => null)) ?? null;
+            const nextId = (await this.client.queueAdjacentVideoId?.(1).catch(() => null)) ?? null;
             await this.crossfader.manual(nextId, () => this.client.next());
           })
         : this.action('previous track', () => this.client.previous());
@@ -1531,10 +1560,7 @@ export class Tui {
       if (!this.search.results.length) return;
       if (this.search.focus === 'input') {
         this.search.focus = 'results';
-        this.search.selected = Math.min(
-          this.search.selected,
-          this.search.results.length - 1,
-        );
+        this.search.selected = Math.min(this.search.selected, this.search.results.length - 1);
         this.search.track = null;
         return;
       }
@@ -1565,10 +1591,7 @@ export class Tui {
         return;
       }
 
-      this.search.selected = Math.min(
-        this.search.results.length - 1,
-        this.search.selected + 1,
-      );
+      this.search.selected = Math.min(this.search.results.length - 1, this.search.selected + 1);
       this.search.track = null;
       return;
     }
@@ -1800,8 +1823,7 @@ export class Tui {
         if (!(await this.queueAfterCurrent(result))) {
           throw new Error(`could not queue "${result.title}" after the current track`);
         }
-        const nextId =
-          (await this.client.queueAdjacentVideoId?.(1).catch(() => null)) ?? null;
+        const nextId = (await this.client.queueAdjacentVideoId?.(1).catch(() => null)) ?? null;
         await this.crossfader.manual(nextId, () => this.client.next());
         this.follow = true;
       });
@@ -1821,8 +1843,7 @@ export class Tui {
       return;
     }
     const playlistId =
-      result.playlistId ??
-      (result.browseId ? await albumPlaylistId(result.browseId) : undefined);
+      result.playlistId ?? (result.browseId ? await albumPlaylistId(result.browseId) : undefined);
     if (!playlistId) throw new Error(`no playlist id for "${result.title}"`);
     await this.client.playPlaylist(playlistId);
   }
@@ -2092,10 +2113,7 @@ export class Tui {
         break;
       case 'v':
         this.autoVis = false;
-        this.setStatus(
-          `visualizer: ${this.scene.cycleMode(key.shift ? -1 : 1)} (manual)`,
-          'ok',
-        );
+        this.setStatus(`visualizer: ${this.scene.cycleMode(key.shift ? -1 : 1)} (manual)`, 'ok');
         break;
       case 'a':
         this.toggleAutoVisualizer();
@@ -2204,16 +2222,19 @@ export class Tui {
     const item = this.items[Math.max(queueStartIndex(this.items), this.selected)];
     if (!item || item.pending) return;
     let removed = 0;
-    void this.action(() => `removed ${removed} from queue`, async () => {
-      const res = await this.client.removeQueueItems([item.index]);
-      if (res.removed <= 0) throw new Error('could not remove from the queue');
-      removed = res.removed;
-      const items = await this.client.queueItems().catch(() => null);
-      if (items) {
-        this.applyQueueItems(items);
-        this.lastQueueAt = Date.now();
-      }
-    });
+    void this.action(
+      () => `removed ${removed} from queue`,
+      async () => {
+        const res = await this.client.removeQueueItems([item.index]);
+        if (res.removed <= 0) throw new Error('could not remove from the queue');
+        removed = res.removed;
+        const items = await this.client.queueItems().catch(() => null);
+        if (items) {
+          this.applyQueueItems(items);
+          this.lastQueueAt = Date.now();
+        }
+      },
+    );
   }
 
   /** First queue row worth drawing: what is playing now, not what has played. */
@@ -2234,7 +2255,12 @@ export class Tui {
     this.canvas.clear();
 
     if (w < 44 || h < 11) {
-      this.canvas.text(1, Math.floor(h / 2), truncate('terminal too small — need 44x11', w - 2), fg(THEME.alert));
+      this.canvas.text(
+        1,
+        Math.floor(h / 2),
+        truncate('terminal too small — need 44x11', w - 2),
+        fg(THEME.alert),
+      );
       this.flush();
       return;
     }
@@ -2260,7 +2286,7 @@ export class Tui {
     const icon = p?.playing ? '▶' : '‖';
 
     const total = this.duration;
-    const dur = total ? `${clock(this.elapsed)} / ${clock(total)}` : p?.time ?? '';
+    const dur = total ? `${clock(this.elapsed)} / ${clock(total)}` : (p?.time ?? '');
     const right = `${icon} ${dur}`.trim();
     // A filled mode pill after the clock: always visible, not another dim badge.
     const mode = this.offline ? ' OFFLINE ' : ' ONLINE ';
@@ -2279,11 +2305,20 @@ export class Tui {
     const badges: string[] = [`${this.autoVis ? 'AUTO' : 'VIS'} ${this.scene.modeId}`];
     if (this.syncing) badges.push(this.syncBlocking ? 'SYNCING' : 'CHECKING');
     if (p?.shuffle && !/off/i.test(p.shuffle) && p.shuffle !== 'Shuffle') badges.push('SHUF');
-    if (p?.repeat && /all|one/i.test(p.repeat)) badges.push(p.repeat.includes('one') ? 'REP1' : 'REP ALL');
+    if (p?.repeat && /all|one/i.test(p.repeat))
+      badges.push(p.repeat.includes('one') ? 'REP1' : 'REP ALL');
     const loop = loopBadge(p?.loopA ?? null, p?.loopB ?? null, clock);
     if (loop) badges.push(loop);
     if (p?.muted) badges.push('MUTED');
     if (this.toChromePending > 0) badges.push(`↑ ${this.toChromePending} TO CHROME`);
+    if (
+      this.inventoryStatus === 'unexpected-zero' ||
+      this.inventoryStatus === 'unexpected-loss' ||
+      this.inventoryStatus === 'read-error' ||
+      this.inventoryStatus === 'corrupt'
+    ) {
+      badges.push('⚠ DOWNLOADS LOST?');
+    }
     if (p && this.tapOff && p.hasVideo && p.playing) badges.push('NO AUDIO TAP');
     const badgeText = badges.join('  ');
     this.canvas.text(3, 2, truncate(meta, Math.max(8, w - badgeText.length - 8)), fg(THEME.muted));
@@ -2345,6 +2380,10 @@ export class Tui {
       color = THEME.amberDim;
     } else if (this.error) {
       msg = `! ${this.error}`;
+    } else if (this.inventoryBanner) {
+      msg = `! ${this.inventoryBanner}`;
+    } else if (this.inventoryWarning) {
+      msg = `! ${this.inventoryWarning}`;
     } else if (this.offline) {
       msg = 'OFFLINE mode · downloads only · press o to go online';
       color = THEME.alert;
@@ -2412,8 +2451,11 @@ export class Tui {
     const lines: { text: string; tone: InfoTone }[] = [];
     lines.push({ text: data.track.title, tone: 'title' });
 
-    const albumBits = [data.album?.title ?? data.track.album, data.album?.year, data.album?.label]
-      .filter(Boolean);
+    const albumBits = [
+      data.album?.title ?? data.track.album,
+      data.album?.year,
+      data.album?.label,
+    ].filter(Boolean);
     if (albumBits.length) lines.push({ text: albumBits.join(' · '), tone: 'meta' });
 
     const rec = data.recording;
@@ -2547,10 +2589,7 @@ export class Tui {
     const data = detail.data;
     if (!data) return [];
     const rows: DetailRow[] = data.heading.map((text) => ({ text, tone: 'meta' }));
-    const flags = [
-      result.downloaded ? 'downloaded' : '',
-      result.library ? 'in your library' : '',
-    ]
+    const flags = [result.downloaded ? 'downloaded' : '', result.library ? 'in your library' : '']
       .filter(Boolean)
       .join(' · ');
     if (flags) rows.push({ text: flags, tone: 'meta' });
@@ -2661,13 +2700,21 @@ export class Tui {
             : 'Type to search songs, albums and playlists.',
           THEME.muted,
         ],
-        ['enter plays right away — ↓ then → for details, q to queue only, D to download.', THEME.faint],
+        [
+          'enter plays right away — ↓ then → for details, q to queue only, D to download.',
+          THEME.faint,
+        ],
         ['', THEME.faint],
         ['Filters:  s: songs   a: albums   p: playlists   @artist', THEME.amberDim],
         ['e.g.  a: @miles davis   ·   s: so what @miles   ·   p: late night jazz', THEME.faint],
       ];
       help.slice(0, rows).forEach(([line, color], i) => {
-        this.canvas.text(x + 1, y + 2 + i, truncate(line, w - 2), fg(color, { bg: base, dim: color === THEME.faint }));
+        this.canvas.text(
+          x + 1,
+          y + 2 + i,
+          truncate(line, w - 2),
+          fg(color, { bg: base, dim: color === THEME.faint }),
+        );
       });
       return;
     }
@@ -2690,18 +2737,14 @@ export class Tui {
     const compact = w < 56;
     const detail = s.expanded ? this.detailRows(s.results[s.selected]) : [];
     const trackSelected =
-      s.track !== null && detail.some((line) => line.trackIndex === s.track)
-        ? s.track
-        : null;
+      s.track !== null && detail.some((line) => line.trackIndex === s.track) ? s.track : null;
     const heights = s.results.map(
       (_, i) => 1 + (s.expanded && i === s.selected ? detail.length : 0),
     );
     const totalRows = heights.reduce((sum, n) => sum + n, 0);
     const before = heights.slice(0, s.selected).reduce((sum, n) => sum + n, 0);
     const trackRow =
-      trackSelected === null
-        ? -1
-        : detail.findIndex((line) => line.trackIndex === trackSelected);
+      trackSelected === null ? -1 : detail.findIndex((line) => line.trackIndex === trackSelected);
     const selectedRow = before + (trackRow >= 0 ? 1 + trackRow : 0);
     const topRow = Math.max(
       0,
@@ -2752,14 +2795,10 @@ export class Tui {
     );
 
     const tag = item.kind === 'song' ? 'SONG' : item.kind === 'album' ? 'ALBUM' : 'PLAYLIST';
-    const tagColor = item.kind === 'song' ? THEME.amber : item.kind === 'album' ? THEME.violet : THEME.ok;
+    const tagColor =
+      item.kind === 'song' ? THEME.amber : item.kind === 'album' ? THEME.violet : THEME.ok;
     const tagText = compact ? tag[0] : tag.padEnd(8);
-    this.canvas.text(
-      x + 2,
-      rowY,
-      tagText,
-      fg(tagColor, { bg: rowBg, bold: isSel, dim: !isSel }),
-    );
+    this.canvas.text(x + 2, rowY, tagText, fg(tagColor, { bg: rowBg, bold: isSel, dim: !isSel }));
 
     const left = x + 2 + textWidth(tagText) + 1;
     // Reserve the floppy's columns on every row so titles stay aligned.
@@ -2807,13 +2846,7 @@ export class Tui {
     }
   }
 
-  private drawSearchDetailRow(
-    x: number,
-    w: number,
-    rowY: number,
-    row: DetailRow,
-    isSel: boolean,
-  ) {
+  private drawSearchDetailRow(x: number, w: number, rowY: number, row: DetailRow, isSel: boolean) {
     const bg = isSel ? '#33281c' : '#241c13';
     this.canvas.fill(x, rowY, w, ' ', { bg });
     this.canvas.text(
@@ -2895,12 +2928,7 @@ export class Tui {
       const titleW = w - 3 - (len ? len.length + 1 : 0);
       const title = truncate(item.title, Math.max(4, titleW));
       this.canvas.fill(x, rowY, w, ' ', bg);
-      this.canvas.text(
-        x,
-        rowY,
-        playMarker,
-        isCur ? { fg: THEME.amber, bold: true, ...bg } : style,
-      );
+      this.canvas.text(x, rowY, playMarker, isCur ? { fg: THEME.amber, bold: true, ...bg } : style);
       this.canvas.text(x + 1, rowY, title, style);
       if (len) this.canvas.text(x + w - len.length - 1, rowY, len, isSel ? style : fg(THEME.faint));
 
